@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { suggestions } from '../lib/api';
 import { UNITS } from '../lib/format';
-import type { ExemptField } from '../lib/types';
 import type { RecordDraft, RecordErrors, RecordField } from '../lib/validation';
 import { DateInput, SuggestInput } from './ui';
 
@@ -22,8 +21,6 @@ export function RecordFields({
   draft,
   errors,
   showErrorsFor,
-  exempt,
-  originHint,
   disabled,
   onChange,
 }: {
@@ -32,8 +29,6 @@ export function RecordFields({
   draft: RecordDraft;
   errors: RecordErrors;
   showErrorsFor: (f: RecordField) => boolean;
-  exempt: ExemptField[];
-  originHint?: string;
   disabled?: boolean;
   onChange: (field: RecordField, value: string) => void;
 }) {
@@ -43,7 +38,6 @@ export function RecordFields({
   const prod = useSuggestions('product', ingredientId, wantProd);
   const err = (f: RecordField) => (showErrorsFor(f) ? errors[f] : undefined);
   const id = (f: string) => `${idPrefix}-${f}`;
-  const noOrigin = exempt.includes('manufacturer');
 
   const label = (text: string, f: RecordField, required: boolean) => (
     <label htmlFor={id(f)}>
@@ -56,7 +50,7 @@ export function RecordFields({
     <>
       <div className="record-grid">
         <div className="field">
-          {label(noOrigin ? 'Origem / identificação' : 'Produto', 'product_name', true)}
+          {label('Produto', 'product_name', true)}
           <SuggestInput
             id={id('product_name')}
             value={draft.product_name}
@@ -65,16 +59,13 @@ export function RecordFields({
             onFocus={() => setWantProd(true)}
             invalid={!!err('product_name')}
             disabled={disabled}
-            placeholder={noOrigin ? originHint || 'Ex.: rede pública de abastecimento' : 'Nome comercial da matéria-prima'}
+            placeholder="Nome comercial da matéria-prima"
           />
           {err('product_name') && <span className="field-error">{err('product_name')}</span>}
         </div>
         <div className="field">
-          {label('Fabricante', 'manufacturer_name', !exempt.includes('manufacturer'))}
-          {exempt.includes('manufacturer') && !draft.manufacturer_name ? (
-            <div className="na-field">Não aplicável</div>
-          ) : (
-            <SuggestInput
+          {label('Fabricante', 'manufacturer_name', true)}
+          <SuggestInput
               id={id('manufacturer_name')}
               value={draft.manufacturer_name}
               onChange={(v) => onChange('manufacturer_name', v)}
@@ -84,15 +75,11 @@ export function RecordFields({
               disabled={disabled}
               placeholder="Digite ou escolha"
             />
-          )}
           {err('manufacturer_name') && <span className="field-error">{err('manufacturer_name')}</span>}
         </div>
         <div className="field">
-          {label('Lote do fabricante', 'manufacturer_lot', !exempt.includes('manufacturer_lot'))}
-          {exempt.includes('manufacturer_lot') && !draft.manufacturer_lot ? (
-            <div className="na-field">Não aplicável</div>
-          ) : (
-            <input
+          {label('Lote do fabricante', 'manufacturer_lot', true)}
+          <input
               id={id('manufacturer_lot')}
               className="input"
               value={draft.manufacturer_lot}
@@ -104,7 +91,6 @@ export function RecordFields({
               aria-invalid={!!err('manufacturer_lot') || undefined}
               onChange={(e) => onChange('manufacturer_lot', e.target.value)}
             />
-          )}
           {err('manufacturer_lot') && <span className="field-error">{err('manufacturer_lot')}</span>}
         </div>
       </div>
@@ -115,12 +101,8 @@ export function RecordFields({
           {err('manufacturing_date') && <span className="field-error">{err('manufacturing_date')}</span>}
         </div>
         <div className="field">
-          {label('Validade', 'expiration_date', !exempt.includes('expiration_date'))}
-          {exempt.includes('expiration_date') && !draft.expiration_date ? (
-            <div className="na-field">Não aplicável</div>
-          ) : (
-            <DateInput id={id('expiration_date')} value={draft.expiration_date} onChange={(v) => onChange('expiration_date', v)} invalid={!!err('expiration_date')} disabled={disabled} />
-          )}
+          {label('Validade', 'expiration_date', true)}
+          <DateInput id={id('expiration_date')} value={draft.expiration_date} onChange={(v) => onChange('expiration_date', v)} invalid={!!err('expiration_date')} disabled={disabled} />
           {err('expiration_date') && <span className="field-error">{err('expiration_date')}</span>}
         </div>
         <div className="field">

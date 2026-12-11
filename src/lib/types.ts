@@ -1,6 +1,9 @@
 export type Role = 'ADMIN' | 'LIDER';
 export type LotStatus = 'EM_ABERTO' | 'CONCLUIDO' | 'CANCELADO';
 export type ExemptField = 'manufacturer' | 'manufacturer_lot' | 'expiration_date';
+/** Somente a aguardente tem tratamento diferenciado (rastreada pelo lote interno de recebimento). */
+export type IngredientKind = 'PADRAO' | 'AGUARDENTE';
+export type ReleaseStatus = 'PENDENTE' | 'LIBERADO' | 'BLOQUEADO';
 
 export interface TrackingRequirements {
   exempt: ExemptField[];
@@ -24,6 +27,7 @@ export interface Ingredient {
   name: string;
   default_unit: string;
   tracking_requirements: TrackingRequirements;
+  kind: IngredientKind;
   notes: string | null;
   active: boolean;
   created_at: string;
@@ -57,6 +61,36 @@ export interface Settings {
   lot_prefix: string;
   next_lot_number: number;
   lot_padding: number;
+  spirit_prefix: string;
+  spirit_next_number: number;
+  spirit_padding: number;
+  updated_at: string;
+}
+
+export interface SpiritReceipt {
+  id: string;
+  internal_lot: string;
+  numeric_sequence: number;
+  product_name: string;
+  manufacturer_name: string;
+  supplier_name: string;
+  invoice_number: string;
+  received_date: string;
+  quantity_liters: string | number;
+  barrel_id: string;
+  manufacturer_lot: string | null;
+  manufacturing_date: string | null;
+  expiration_date: string | null;
+  missing_info_justification: string | null;
+  notes: string | null;
+  release_status: ReleaseStatus;
+  release_reason: string | null;
+  released_at: string | null;
+  released_by_name: string | null;
+  version: number;
+  created_at: string;
+  created_by: string;
+  created_by_name: string;
   updated_at: string;
 }
 
@@ -70,6 +104,11 @@ export interface IngredientRecord {
   expiration_date: string | null;
   quantity: string | number;
   unit: string;
+  spirit_receipt_id?: string | null;
+  internal_lot_snapshot?: string | null;
+  supplier_name_snapshot?: string | null;
+  invoice_number_snapshot?: string | null;
+  barrel_id_snapshot?: string | null;
   version: number;
   created_at: string;
   created_by: string;
@@ -86,6 +125,7 @@ export interface LotIngredient {
   unit: string;
   required: boolean;
   tracking_requirements_snapshot: TrackingRequirements;
+  ingredient_kind?: IngredientKind;
   display_order: number;
   rast_ingredient_records: IngredientRecord[];
 }
@@ -143,6 +183,12 @@ export interface TraceRow {
   expiration_date: string | null;
   quantity: string | number;
   unit: string;
+  internal_lot?: string | null;
+  supplier_name?: string | null;
+  invoice_number?: string | null;
+  barrel_id?: string | null;
+  total_rows?: number;
+  total_lots?: number;
 }
 
 export const STATUS_LABEL: Record<LotStatus, string> = {
@@ -160,4 +206,10 @@ export const EXEMPT_LABEL: Record<ExemptField, string> = {
   manufacturer: 'Fabricante',
   manufacturer_lot: 'Lote do fabricante',
   expiration_date: 'Data de validade',
+};
+
+export const RELEASE_LABEL: Record<ReleaseStatus, string> = {
+  PENDENTE: 'Pendente',
+  LIBERADO: 'Liberado',
+  BLOQUEADO: 'Bloqueado',
 };

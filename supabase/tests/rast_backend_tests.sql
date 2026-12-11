@@ -50,9 +50,13 @@ begin
   insert into public.rast_ingredients (name, code, default_unit) values ('Farinha de trigo TESTE', 'T-FAR', 'kg') returning id into v_farinha;
   insert into public.rast_ingredients (name, default_unit) values ('Sal TESTE', 'kg') returning id into v_sal;
   insert into public.rast_ingredients (name, default_unit) values ('Óleo TESTE', 'L') returning id into v_oleo;
-  insert into public.rast_ingredients (name, default_unit, tracking_requirements)
-    values ('Água TESTE', 'L', '{"exempt": ["manufacturer", "manufacturer_lot", "expiration_date"], "justification": "Água da rede pública, sem lote comercial"}')
-    returning id into v_agua;
+  -- V1.1: dispensas genéricas não são aceitas (somente a aguardente é diferenciada).
+  begin
+    insert into public.rast_ingredients (name, default_unit, tracking_requirements)
+      values ('Água TESTE', 'L', '{"exempt": ["manufacturer", "manufacturer_lot", "expiration_date"], "justification": "Água da rede pública, sem lote comercial"}');
+    raise exception 'FALHOU: dispensa genérica aceita';
+  exception when raise_exception then if sqlerrm like 'FALHOU%' then raise; end if; end;
+  insert into public.rast_ingredients (name, default_unit) values ('Água TESTE', 'L') returning id into v_agua;
   update public.rast_ingredients set notes = 'editado' where id = v_sal;
   begin
     insert into public.rast_ingredients (name, default_unit) values ('  farinha   de TRIGO teste ', 'kg');
@@ -61,7 +65,8 @@ begin
   begin
     insert into public.rast_ingredients (name, default_unit, tracking_requirements) values ('Ing sem justificativa', 'kg', '{"exempt": ["manufacturer"]}');
     raise exception 'FALHOU: dispensa sem justificativa aceita';
-  exception when check_violation then null; end;
+  exception when check_violation then null;
+    when raise_exception then if sqlerrm like 'FALHOU%' then raise; end if; end;
   ok := array_append(ok, '06 cadastro e edição de ingrediente (duplicidade e dispensa validadas)');
 
   r := public.rast_save_recipe(null, 'T-R1', 'Massa TESTE', 'desc', null, true, jsonb_build_array(
@@ -242,15 +247,14 @@ begin
   end;
   ok := array_append(ok, '25 bloqueio de finalização incompleta');
 
-  -- água: dispensa configurada
-  r := public.rast_save_record(v_rec5, v_li_agua, 0, jsonb_build_object('product_name', 'Rede pública de abastecimento', 'quantity', '40', 'unit', 'L'));
-  if r ->> 'manufacturer_name' is not null then raise exception 'FALHOU: dispensa'; end if;
-  -- farinha não pode usar a dispensa da água
+  -- V1.1: todos os ingredientes comuns exigem fabricante, lote e validade
   begin
-    perform public.rast_save_record(gen_random_uuid(), v_li_farinha, 0, jsonb_build_object('product_name', 'Farinha', 'quantity', '1', 'unit', 'kg'));
-    raise exception 'FALHOU: dispensa arbitrária';
+    perform public.rast_save_record(v_rec5, v_li_agua, 0, jsonb_build_object('product_name', 'Rede pública de abastecimento', 'quantity', '40', 'unit', 'L'));
+    raise exception 'FALHOU: registro sem fabricante/lote/validade aceito';
   exception when raise_exception then if sqlerrm like 'FALHOU%' then raise; end if; end;
-  ok := array_append(ok, '14b ingrediente sem lote comercial só com dispensa configurada');
+  r := public.rast_save_record(v_rec5, v_li_agua, 0, jsonb_build_object('product_name', 'Água mineral TESTE', 'manufacturer_name', 'Fonte X',
+    'manufacturer_lot', 'AG1', 'expiration_date', v_today + 30, 'quantity', '40', 'unit', 'L'));
+  ok := array_append(ok, '14b ingredientes comuns sem dispensa: produto, fabricante, lote, validade e quantidade obrigatórios');
 
   -- versão desatualizada impede finalizar
   begin

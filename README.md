@@ -13,11 +13,12 @@ Aplicativo web simples para os líderes de produção registrarem quais lotes de
 | Início | Todos | Lotes em aberto ("Continue de onde parou") e indicadores simples |
 | Novo lote | Todos | Gera o número no servidor, registra data/hora/responsável, escolhe a receita |
 | Lotes registrados | Todos | Filtros, paginação no servidor, exportação CSV |
-| Rastreabilidade | Todos | Pesquisa por lote produzido ou por matéria-prima (ingrediente, produto, fabricante, lote do fabricante, período) |
-| Ingredientes | Administrador | Cadastro, ativação/inativação, dispensas (ex.: água) |
-| Receitas | Administrador | Cadastro, duplicação, ativação/inativação |
+| Rastreabilidade | Todos | Pesquisa por lote produzido ou por matéria-prima (ingrediente, produto, fabricante, lote do fabricante, lote interno da aguardente, fornecedor, nota fiscal, período), sem acento e sem limite de resultados |
+| Aguardente | Todos (liberação: Administrador) | Recebimento com lote interno AG-000001, etiqueta do tonel, liberação/bloqueio e lotes produzidos com cada tonel |
+| Ingredientes | Administrador | Cadastro, edição, ativação/inativação, tipo aguardente, exclusão segura de itens nunca usados |
+| Receitas | Administrador | Cadastro, duplicação, ativação/inativação, exclusão segura de receitas nunca usadas |
 | Usuários | Administrador | Criação de acesso com senha provisória, perfil, ativação, nova senha provisória |
-| Configurações | Administrador | Prefixo, quantidade de dígitos e próximo número do lote (auditado) |
+| Configurações | Administrador | Numeração dos lotes e dos recebimentos de aguardente (auditadas) |
 
 ## Rodar localmente
 
@@ -56,6 +57,7 @@ O workflow `.github/workflows/ci-deploy.yml` roda tipos, testes unitários, test
 - [Manual do líder](docs/MANUAL_LIDER.md)
 - [Configurações necessárias](docs/CONFIGURACOES.md)
 - [Evidências de homologação](docs/HOMOLOGACAO.md)
+- [Roteiro de homologação ao vivo V1.1](docs/HOMOLOGACAO_V1_1_ROTEIRO.md)
 - [Segurança e desempenho](docs/SEGURANCA_DESEMPENHO.md)
 - [Limitações conhecidas](docs/LIMITACOES.md)
 - Capturas de tela: `docs/capturas/` (geradas com dados fictícios da API simulada dos testes)

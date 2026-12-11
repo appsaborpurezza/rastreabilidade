@@ -1,7 +1,7 @@
 // Regras de validação dos registros de ingredientes — espelham as do banco (rast_private.validate_record).
 // O banco valida de novo; aqui servem para avisar o líder antes de enviar.
 import { daysBetween, decimalPlaces, normalizeText, parseDateBR, parseQuantity, UNITS } from './format';
-import type { ExemptField } from './types';
+import type { IngredientKind } from './types';
 
 /** Valores como o líder digita (datas DD/MM/AAAA, quantidade com vírgula). */
 export interface RecordDraft {
@@ -12,6 +12,8 @@ export interface RecordDraft {
   expiration_date: string;
   quantity: string;
   unit: string;
+  /** Somente aguardente: lote interno do recebimento. */
+  spirit_receipt_id: string;
 }
 
 export type RecordField = keyof RecordDraft;
@@ -25,6 +27,7 @@ export interface RecordPayload {
   expiration_date: string | null;
   quantity: string;
   unit: string;
+  spirit_receipt_id: string | null;
 }
 
 export const NEAR_EXPIRY_DAYS = 7;
@@ -38,36 +41,42 @@ export function emptyDraft(productName: string, unit: string): RecordDraft {
     expiration_date: '',
     quantity: '',
     unit,
+    spirit_receipt_id: '',
   };
 }
 
-/** Valida e converte. Devolve erros por campo, ou o payload pronto para o servidor. */
+/** Valida e converte. Devolve erros por campo, ou o payload pronto para o servidor.
+ *  Ingredientes comuns: produto, fabricante, lote do fabricante, validade e quantidade obrigatórios (fabricação opcional).
+ *  Aguardente: lote interno do recebimento e quantidade; os demais dados vêm do recebimento. */
 export function validateDraft(
   d: RecordDraft,
-  exempt: ExemptField[],
+  kind: IngredientKind | undefined,
   productionDate: string,
 ): { errors: RecordErrors; payload: RecordPayload | null } {
   const errors: RecordErrors = {};
-  const is = (f: ExemptField) => exempt.includes(f);
-
-  if (!d.product_name.trim()) errors.product_name = is('manufacturer') ? 'Informe a origem ou identificação.' : 'Informe o produto.';
-  if (!is('manufacturer') && !d.manufacturer_name.trim()) errors.manufacturer_name = 'Informe o fabricante.';
-  if (!is('manufacturer_lot') && !d.manufacturer_lot.trim()) errors.manufacturer_lot = 'Informe o lote do fabricante.';
+  const spirit = kind === 'AGUARDENTE';
 
   let mfg: string | null = null;
-  if (d.manufacturing_date.trim()) {
-    mfg = parseDateBR(d.manufacturing_date);
-    if (!mfg) errors.manufacturing_date = 'Data inválida. Use DD/MM/AAAA.';
-    else if (mfg > productionDate) errors.manufacturing_date = 'A fabricação não pode ser depois da produção.';
-  }
   let exp: string | null = null;
-  if (d.expiration_date.trim()) {
-    exp = parseDateBR(d.expiration_date);
-    if (!exp) errors.expiration_date = 'Data inválida. Use DD/MM/AAAA.';
-    else if (mfg && exp < mfg) errors.expiration_date = 'A validade não pode ser antes da fabricação.';
-    else if (exp < productionDate) errors.expiration_date = 'Matéria-prima vencida. Não é permitido usar.';
-  } else if (!is('expiration_date')) {
-    errors.expiration_date = 'Informe a validade.';
+  if (spirit) {
+    if (!d.spirit_receipt_id) errors.spirit_receipt_id = 'Selecione o lote interno da aguardente.';
+  } else {
+    if (!d.product_name.trim()) errors.product_name = 'Informe o produto.';
+    if (!d.manufacturer_name.trim()) errors.manufacturer_name = 'Informe o fabricante.';
+    if (!d.manufacturer_lot.trim()) errors.manufacturer_lot = 'Informe o lote do fabricante.';
+    if (d.manufacturing_date.trim()) {
+      mfg = parseDateBR(d.manufacturing_date);
+      if (!mfg) errors.manufacturing_date = 'Data inválida. Use DD/MM/AAAA.';
+      else if (mfg > productionDate) errors.manufacturing_date = 'A fabricação não pode ser depois da produção.';
+    }
+    if (d.expiration_date.trim()) {
+      exp = parseDateBR(d.expiration_date);
+      if (!exp) errors.expiration_date = 'Data inválida. Use DD/MM/AAAA.';
+      else if (mfg && exp < mfg) errors.expiration_date = 'A validade não pode ser antes da fabricação.';
+      else if (exp < productionDate) errors.expiration_date = 'Matéria-prima vencida. Não é permitido usar.';
+    } else {
+      errors.expiration_date = 'Informe a validade.';
+    }
   }
 
   const q = parseQuantity(d.quantity);
@@ -80,16 +89,26 @@ export function validateDraft(
   if (!(UNITS as readonly string[]).includes(d.unit)) errors.unit = 'Escolha a unidade.';
 
   if (Object.keys(errors).length) return { errors, payload: null };
+  if (spirit) {
+    return {
+      errors,
+      payload: {
+        product_name: '', manufacturer_name: null, manufacturer_lot: null, manufacturing_date: null, expiration_date: null,
+        quantity: q as string, unit: d.unit, spirit_receipt_id: d.spirit_receipt_id,
+      },
+    };
+  }
   return {
     errors,
     payload: {
       product_name: d.product_name.trim(),
-      manufacturer_name: d.manufacturer_name.trim() || null,
-      manufacturer_lot: d.manufacturer_lot.trim() || null,
+      manufacturer_name: d.manufacturer_name.trim(),
+      manufacturer_lot: d.manufacturer_lot.trim(),
       manufacturing_date: mfg,
       expiration_date: exp,
       quantity: q as string,
       unit: d.unit,
+      spirit_receipt_id: null,
     },
   };
 }
@@ -107,7 +126,9 @@ export function duplicateKey(r: {
   manufacturer_lot: string | null;
   manufacturing_date: string | null;
   expiration_date: string | null;
+  spirit_receipt_id?: string | null;
 }): string {
+  if (r.spirit_receipt_id) return `aguardente|${r.spirit_receipt_id}`;
   return [r.product_name, r.manufacturer_name, r.manufacturer_lot, r.manufacturing_date, r.expiration_date]
     .map((v) => normalizeText(v ?? ''))
     .join('|');

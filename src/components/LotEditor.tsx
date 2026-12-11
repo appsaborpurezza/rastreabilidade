@@ -9,6 +9,7 @@ import {
   CircleDashed,
   CloudOff,
   Copy,
+  History,
   Loader2,
   Plus,
   RefreshCw,
@@ -16,14 +17,16 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { finalizeLot, getLot, listRecipes, setLotRecipe } from '../lib/api';
+import { finalizeLot, getLot, getSpiritReceiptsByIds, lastLotSources, listRecipes, setLotRecipe, type ReuseRecord } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { formatDateTimeBR, formatQuantity, formatTotals, parseDateBR, parseQuantity, sumByUnit, UNITS } from '../lib/format';
-import type { Lot, LotIngredient } from '../lib/types';
+import type { Lot, LotIngredient, SpiritReceipt } from '../lib/types';
 import { findDuplicateIds, isNearExpiry } from '../lib/validation';
-import { useLotDrafts, type Entry } from '../lib/useLotDrafts';
+import { useLotDrafts, type Entry, type ReuseSource } from '../lib/useLotDrafts';
+import { useAuth } from '../auth/AuthProvider';
 import { Alert, Field, Modal, StatusBadge, useOnline, useToast } from './ui';
 import { RecordFields } from './RecordFields';
+import { SpiritFields } from './SpiritFields';
 
 // ---------------------------------------------------------------------------
 // Seleção da receita
@@ -114,6 +117,8 @@ function IngredientCard({
   productionDate,
   showAllErrors,
   onRemove,
+  receipts,
+  onPickReceipt,
 }: {
   li: LotIngredient;
   entries: Entry[];
@@ -123,8 +128,10 @@ function IngredientCard({
   productionDate: string;
   showAllErrors: boolean;
   onRemove: (id: string) => void;
+  receipts: Map<string, SpiritReceipt>;
+  onPickReceipt: (r: SpiritReceipt) => void;
 }) {
-  const exempt = li.tracking_requirements_snapshot?.exempt ?? [];
+  const isSpirit = li.ingredient_kind === 'AGUARDENTE';
   const saved = entries.filter((e) => e.status === 'saved');
   const complete = saved.length > 0;
   const filledEntries = entries.filter((e) => e.status !== 'new');
@@ -142,6 +149,7 @@ function IngredientCard({
       manufacturer_lot: e.draft.manufacturer_lot,
       manufacturing_date: parseDateBR(e.draft.manufacturing_date),
       expiration_date: parseDateBR(e.draft.expiration_date),
+      spirit_receipt_id: e.draft.spirit_receipt_id || null,
     })),
   );
   const cls = complete ? 'complete' : li.required ? 'pending' : 'optional';
@@ -153,6 +161,7 @@ function IngredientCard({
         <span style={{ flex: 1, minWidth: 0 }}>
           <span className="ing-name">{li.ingredient_name_snapshot}</span>
           {!li.required && <span className="badge badge-info" style={{ marginLeft: 8 }}>Opcional</span>}
+          {isSpirit && <span className="badge badge-info" style={{ marginLeft: 8 }}>Lote interno AG</span>}
           <span className="ing-sub" style={{ display: 'block' }}>
             {ref ? `Referência: ${formatQuantity(ref)} ${li.unit}` : `Unidade: ${li.unit}`} · {saved.length} registro(s) salvo(s)
             {filledEntries.length > 0 && ` · Total: ${formatTotals(totals)}`}
@@ -163,11 +172,8 @@ function IngredientCard({
       </button>
       {expanded && (
         <div className="ing-body">
-          {exempt.length > 0 && (
-            <Alert kind="info">
-              Ingrediente sem lote comercial: {exempt.map((f) => (f === 'manufacturer' ? 'fabricante' : f === 'manufacturer_lot' ? 'lote do fabricante' : 'validade')).join(', ')} não se aplica(m).
-              Informe a origem e a quantidade.
-            </Alert>
+          {isSpirit && (
+            <Alert kind="info">Aguardente: escolha o lote interno do recebimento (AG) e informe a quantidade usada. Os demais dados vêm do recebimento.</Alert>
           )}
           {entries.length === 0 && <p className="muted">Nenhum registro ainda. Toque em <strong>Adicionar registro</strong>.</p>}
           {entries.map((e, i) => {
@@ -184,16 +190,32 @@ function IngredientCard({
                     </button>
                   </div>
                 </div>
-                <RecordFields
-                  idPrefix={`r-${e.id}`}
-                  ingredientId={li.ingredient_id}
-                  draft={e.draft}
-                  errors={e.errors}
-                  showErrorsFor={(f) => show(f)}
-                  exempt={exempt}
-                  originHint={li.tracking_requirements_snapshot?.origin_hint}
-                  onChange={(f, v) => drafts.change(e.id, f, v)}
-                />
+                {e.reusedFrom && (
+                  <div style={{ marginBottom: 8 }}>
+                    <Alert kind="warn">Dados trazidos do lote {e.reusedFrom}. Confira na embalagem e informe a quantidade usada neste lote.</Alert>
+                  </div>
+                )}
+                {isSpirit ? (
+                  <SpiritFields
+                    idPrefix={`r-${e.id}`}
+                    draft={e.draft}
+                    errors={e.errors}
+                    showErrorsFor={(f) => show(f)}
+                    receipt={e.draft.spirit_receipt_id ? receipts.get(e.draft.spirit_receipt_id) : undefined}
+                    productionDate={productionDate}
+                    onChange={(f, v) => drafts.change(e.id, f, v)}
+                    onPick={onPickReceipt}
+                  />
+                ) : (
+                  <RecordFields
+                    idPrefix={`r-${e.id}`}
+                    ingredientId={li.ingredient_id}
+                    draft={e.draft}
+                    errors={e.errors}
+                    showErrorsFor={(f) => show(f)}
+                    onChange={(f, v) => drafts.change(e.id, f, v)}
+                  />
+                )}
                 {e.serverError && (
                   <div style={{ marginTop: 8 }}>
                     <Alert kind="error">
@@ -206,13 +228,13 @@ function IngredientCard({
                     </Alert>
                   </div>
                 )}
-                {exp && isNearExpiry(exp, productionDate) && !e.errors.expiration_date && (
+                {!isSpirit && exp && isNearExpiry(exp, productionDate) && !e.errors.expiration_date && (
                   <div style={{ marginTop: 8 }}><Alert kind="warn">Validade próxima: vence em até 7 dias.</Alert></div>
                 )}
                 {dupIds.has(e.id) && (
                   <div style={{ marginTop: 8 }}>
                     <Alert kind="warn">
-                      <Copy size={14} /> Possível duplicidade: existe outro registro com o mesmo produto, fabricante, lote e datas. Corrija se foi digitado duas vezes.
+                      <Copy size={14} /> Possível duplicidade: {isSpirit ? 'o mesmo lote interno foi escolhido em outro registro' : 'existe outro registro com o mesmo produto, fabricante, lote e datas'}. Corrija se foi digitado duas vezes.
                     </Alert>
                   </div>
                 )}
@@ -320,7 +342,8 @@ function FinalizeDialog({ lotId, onClose, onDone }: { lotId: string; onClose: ()
                         ? <span className="muted">—</span>
                         : li.rast_ingredient_records.map((r) => (
                             <div key={r.id}>
-                              {r.product_name} · {r.manufacturer_name ?? 'N/A'} · {r.manufacturer_lot ?? 'N/A'} · {r.expiration_date ? r.expiration_date.split('-').reverse().join('/') : 'N/A'} · {formatQuantity(r.quantity)} {r.unit}
+                              {r.internal_lot_snapshot && <strong>{r.internal_lot_snapshot} · Tonel {r.barrel_id_snapshot} · </strong>}
+                              {r.product_name} · {r.manufacturer_name ?? 'Não informado'} · {r.manufacturer_lot ?? 'Não informado'} · {r.expiration_date ? r.expiration_date.split('-').reverse().join('/') : 'Não informada'} · {formatQuantity(r.quantity)} {r.unit}
                             </div>
                           ))}
                     </td>
@@ -362,6 +385,107 @@ function FinalizeDialog({ lotId, onClose, onDone }: { lotId: string; onClose: ()
 }
 
 // ---------------------------------------------------------------------------
+// Reaproveitamento do último lote (nada é gravado até o líder informar a quantidade)
+// ---------------------------------------------------------------------------
+function reuseLine(r: ReuseRecord) {
+  if (r.internal_lot) return `${r.internal_lot} · Tonel ${r.barrel_id} · ${r.manufacturer_name} · NF ${r.invoice_number}`;
+  const exp = r.expiration_date ? r.expiration_date.split('-').reverse().join('/') : 'sem validade';
+  return `${r.product_name} · ${r.manufacturer_name ?? '—'} · lote ${r.manufacturer_lot ?? '—'} · validade ${exp}`;
+}
+
+function ReuseDialog({
+  lot,
+  entries,
+  onClose,
+  onApply,
+}: {
+  lot: Lot;
+  entries: Entry[];
+  onClose: () => void;
+  onApply: (sources: ReuseSource[], fromLot: string) => void;
+}) {
+  const q = useQuery({ queryKey: ['last-lot-sources', lot.id, lot.recipe_id], queryFn: () => lastLotSources(lot.id), staleTime: 0, gcTime: 0 });
+  const items = q.data?.items ?? [];
+  const filledLis = new Set(entries.filter((e) => e.status !== 'new').map((e) => e.liId));
+  const usable = (r: ReuseRecord) => !r.block_reason;
+  const [sel, setSel] = useState<Record<string, boolean> | null>(null);
+  const selected = sel ?? Object.fromEntries(items.map((it) => [it.lot_ingredient_id, !filledLis.has(it.lot_ingredient_id) && it.records.some(usable)]));
+  const count = items.filter((it) => selected[it.lot_ingredient_id] && it.records.some(usable)).length;
+
+  const apply = () => {
+    const sources: ReuseSource[] = items
+      .filter((it) => selected[it.lot_ingredient_id])
+      .map((it) => ({
+        liId: it.lot_ingredient_id,
+        drafts: it.records.filter(usable).map((r) => ({
+          product_name: r.internal_lot ? '' : r.product_name,
+          manufacturer_name: r.internal_lot ? '' : r.manufacturer_name ?? '',
+          manufacturer_lot: r.internal_lot ? '' : r.manufacturer_lot ?? '',
+          manufacturing_date: r.internal_lot || !r.manufacturing_date ? '' : r.manufacturing_date.split('-').reverse().join('/'),
+          expiration_date: r.internal_lot || !r.expiration_date ? '' : r.expiration_date.split('-').reverse().join('/'),
+          unit: r.unit,
+          spirit_receipt_id: r.spirit_receipt_id ?? '',
+        })),
+      }))
+      .filter((s) => s.drafts.length > 0);
+    onApply(sources, q.data!.source!.lot_number);
+  };
+
+  return (
+    <Modal
+      title="Utilizar dados do último lote"
+      onClose={onClose}
+      wide
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+          <button type="button" className="btn btn-primary btn-lg" disabled={!q.data?.source || count === 0} onClick={apply}>
+            <History size={18} /> Carregar {count} ingrediente(s)
+          </button>
+        </>
+      }
+    >
+      {q.isLoading && <p className="muted">Buscando o último lote concluído desta receita…</p>}
+      {q.error && <Alert kind="error">{errorMessage(q.error)}</Alert>}
+      {q.data && !q.data.source && <Alert kind="info">Ainda não há lote concluído da receita {lot.recipe_name_snapshot}. Preencha os ingredientes normalmente.</Alert>}
+      {q.data?.source && (
+        <>
+          <p>
+            Último lote concluído desta receita: <span className="lot-no">{q.data.source.lot_number}</span> ({formatDateTimeBR(q.data.source.finalized_at)}).
+            Escolha os ingredientes cujos dados de origem serão reaproveitados.
+          </p>
+          <Alert kind="warn">Nada é registrado automaticamente. Confira produto, fabricante, lote e validade na embalagem e informe a quantidade usada neste lote.</Alert>
+          <div className="stack-sm">
+            {items.map((it) => {
+              const ok = it.records.filter(usable);
+              const blocked = it.records.filter((r) => !usable(r));
+              return (
+                <label key={it.lot_ingredient_id} className={`reuse-item${ok.length === 0 ? ' disabled' : ''}`}>
+                  <input
+                    type="checkbox"
+                    disabled={ok.length === 0}
+                    checked={!!selected[it.lot_ingredient_id] && ok.length > 0}
+                    onChange={(e) => setSel({ ...selected, [it.lot_ingredient_id]: e.target.checked })}
+                  />
+                  <span className="stack-sm" style={{ gap: 2 }}>
+                    <strong>{it.ingredient_name}</strong>
+                    {filledLis.has(it.lot_ingredient_id) && <span className="small muted">Já tem registros neste lote: os dados serão acrescentados.</span>}
+                    {ok.map((r, i) => <span key={`o${i}`} className="small">{reuseLine(r)}</span>)}
+                    {blocked.map((r, i) => (
+                      <span key={`b${i}`} className="small field-error">{reuseLine(r)} — não pode ser usado: {r.block_reason}</span>
+                    ))}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Tela principal
 // ---------------------------------------------------------------------------
 export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
@@ -371,7 +495,10 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
   const qc = useQueryClient();
   const [conflict, setConflict] = useState(false);
   const onConflict = useCallback(() => setConflict(true), []);
-  const drafts = useLotDrafts(lot, onConflict);
+  const { session } = useAuth();
+  const drafts = useLotDrafts(lot, session?.user.id ?? 'anon', onConflict);
+  const [known, setKnown] = useState<Map<string, SpiritReceipt>>(new Map());
+  const [reuseOpen, setReuseOpen] = useState(false);
   const lis = lot.rast_production_lot_ingredients ?? [];
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [finalizing, setFinalizing] = useState(false);
@@ -386,6 +513,18 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
     drafts.entries.forEach((e) => m.get(e.liId)?.push(e));
     return m;
   }, [drafts.entries, lis]);
+
+  const spiritIds = useMemo(
+    () => [...new Set(drafts.entries.map((e) => e.draft.spirit_receipt_id).filter(Boolean))].sort(),
+    [drafts.entries],
+  );
+  const spiritQ = useQuery({ queryKey: ['spirit-by-ids', spiritIds], queryFn: () => getSpiritReceiptsByIds(spiritIds), enabled: spiritIds.length > 0, staleTime: 30_000 });
+  const receipts = useMemo(() => {
+    const m = new Map(known);
+    (spiritQ.data ?? []).forEach((r) => m.set(r.id, r));
+    return m;
+  }, [known, spiritQ.data]);
+  const pickReceipt = useCallback((r: SpiritReceipt) => setKnown((m) => new Map(m).set(r.id, r)), []);
 
   const required = lis.filter((li) => li.required);
   const filled = required.filter((li) => (byLi.get(li.id) ?? []).some((e) => e.status === 'saved')).length;
@@ -480,9 +619,14 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
                 <button type="button" className="btn" onClick={() => setCollapsed(Object.fromEntries(lis.map((li) => [li.id, false])))}>Expandir todos</button>
                 <button type="button" className="btn" onClick={() => setCollapsed(Object.fromEntries(lis.map((li) => [li.id, true])))}>Recolher todos</button>
               </div>
-              {!hasRecords && (
-                <button type="button" className="btn btn-ghost" onClick={() => setChangeRecipe(true)}>Trocar receita</button>
-              )}
+              <div className="row">
+                <button type="button" className="btn btn-primary" onClick={() => setReuseOpen(true)}>
+                  <History size={18} /> Utilizar dados do último lote
+                </button>
+                {!hasRecords && (
+                  <button type="button" className="btn btn-ghost" onClick={() => setChangeRecipe(true)}>Trocar receita</button>
+                )}
+              </div>
             </div>
             {lis.map((li) => (
               <IngredientCard
@@ -495,6 +639,8 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
                 productionDate={lot.production_date}
                 showAllErrors={showAllErrors}
                 onRemove={(id) => setConfirmRemove(id)}
+                receipts={receipts}
+                onPickReceipt={pickReceipt}
               />
             ))}
           </>
@@ -532,6 +678,19 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
             qc.invalidateQueries({ queryKey: ['lots'] });
             reload();
             nav(`/lotes/${lot.id}`, { replace: true });
+          }}
+        />
+      )}
+      {reuseOpen && (
+        <ReuseDialog
+          lot={lot}
+          entries={drafts.entries}
+          onClose={() => setReuseOpen(false)}
+          onApply={(sources, from) => {
+            drafts.applyReuse(sources, from);
+            setShowAllErrors(true);
+            setReuseOpen(false);
+            toast('Dados carregados. Confira cada registro e informe a quantidade usada.');
           }}
         />
       )}

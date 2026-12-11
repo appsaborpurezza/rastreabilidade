@@ -71,6 +71,7 @@ export async function buildLotPdf(lot: Lot, history: AuditLog[], opts: PdfOption
   });
 
   const rows: string[][] = [];
+  const spiritLines: string[] = [];
   for (const li of lot.rast_production_lot_ingredients ?? []) {
     const exempt = li.tracking_requirements_snapshot?.exempt ?? [];
     if (li.rast_ingredient_records.length === 0) {
@@ -78,6 +79,22 @@ export async function buildLotPdf(lot: Lot, history: AuditLog[], opts: PdfOption
       continue;
     }
     for (const r of li.rast_ingredient_records) {
+      if (r.spirit_receipt_id) {
+        // Aguardente: identificada pelo lote interno do recebimento; dados ausentes aparecem como "Não informado".
+        rows.push([
+          `${li.ingredient_name_snapshot}\nLote interno ${r.internal_lot_snapshot ?? ''}`,
+          r.product_name || '—',
+          r.manufacturer_name || 'Não informado',
+          r.manufacturer_lot || 'Não informado',
+          formatDateBR(r.manufacturing_date) || 'Não informado',
+          formatDateBR(r.expiration_date) || 'Não informado',
+          `${formatQuantity(r.quantity)} ${r.unit}`,
+        ]);
+        spiritLines.push(
+          `${r.internal_lot_snapshot ?? ''}: tonel ${r.barrel_id_snapshot ?? '—'} · fornecedor ${r.supplier_name_snapshot ?? '—'} · NF ${r.invoice_number_snapshot ?? '—'}`,
+        );
+        continue;
+      }
       rows.push([
         li.ingredient_name_snapshot,
         r.product_name,
@@ -109,6 +126,10 @@ export async function buildLotPdf(lot: Lot, history: AuditLog[], opts: PdfOption
   // Rodapé de informações
   let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
   const lines: string[] = [];
+  if (spiritLines.length) {
+    lines.push('Aguardente (recebimento):');
+    for (const l of spiritLines) lines.push(`  • ${l}`);
+  }
   if (lot.status === 'CONCLUIDO' || lot.finalized_at) {
     lines.push(`Finalizado em: ${formatDateTimeBR(lot.finalized_at)}${lot.finalized_by_name ? ` por ${lot.finalized_by_name}` : ''}`);
   }

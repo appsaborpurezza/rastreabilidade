@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, Pencil, Plus, Power } from 'lucide-react';
-import { duplicateRecipe, listRecipes, setRecipeActive } from '../lib/api';
+import { Copy, Pencil, Plus, Power, Trash2 } from 'lucide-react';
+import { catalogUsage, deleteRecipe, duplicateRecipe, listRecipes, setRecipeActive } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { formatDateBR, normalizeText } from '../lib/format';
 import type { Recipe } from '../lib/types';
@@ -18,6 +18,27 @@ export default function RecipesPage() {
   const [dup, setDup] = useState<Recipe | null>(null);
   const [dupName, setDupName] = useState('');
   const [dupError, setDupError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Recipe | null>(null);
+  const [busy, setBusy] = useState(false);
+  const usage = useQuery({ queryKey: ['catalog-usage'], queryFn: catalogUsage, staleTime: 30_000 });
+  const lotsUsing = deleting ? usage.data?.recipes[deleting.id]?.lots ?? 0 : 0;
+
+  const doDelete = async () => {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await deleteRecipe(deleting.id);
+      toast('Receita excluída.');
+      setDeleting(null);
+      qc.invalidateQueries({ queryKey: ['recipes'] });
+      qc.invalidateQueries({ queryKey: ['catalog-usage'] });
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+      qc.invalidateQueries({ queryKey: ['catalog-usage'] });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const rows = useMemo(() => {
     const t = normalizeText(search);
@@ -28,6 +49,7 @@ export default function RecipesPage() {
     try {
       await setRecipeActive(r.id, !r.active);
       toast(r.active ? 'Receita inativada.' : 'Receita reativada.');
+      setDeleting(null);
       qc.invalidateQueries({ queryKey: ['recipes'] });
     } catch (e) {
       toast(errorMessage(e), 'error');
@@ -77,6 +99,7 @@ export default function RecipesPage() {
                     <Link className="btn btn-ghost" to={`/receitas/${r.id}`}><Pencil size={16} /> Editar</Link>
                     <button className="btn btn-ghost" onClick={() => { setDup(r); setDupName(`${r.name} (cópia)`); }}><Copy size={16} /> Duplicar</button>
                     <button className="btn btn-ghost" onClick={() => toggle(r)}><Power size={16} /> {r.active ? 'Inativar' : 'Reativar'}</button>
+                    <button className="btn btn-ghost" onClick={() => setDeleting(r)} aria-label={`Excluir ${r.name}`}><Trash2 size={16} /> Excluir</button>
                   </td>
                 </tr>
               ))}
@@ -84,6 +107,33 @@ export default function RecipesPage() {
           </table>
           {rows.length === 0 && <div className="empty">Nenhuma receita encontrada.</div>}
         </div>
+      )}
+      {deleting && (
+        <Modal
+          title={`Excluir “${deleting.name}”?`}
+          onClose={() => setDeleting(null)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setDeleting(null)}>Voltar</button>
+              {lotsUsing > 0 ? (
+                deleting.active && <button className="btn btn-primary" onClick={() => toggle(deleting)}><Power size={18} /> Inativar</button>
+              ) : (
+                <button className="btn btn-danger" onClick={doDelete} disabled={busy || usage.isLoading}><Trash2 size={18} /> Excluir</button>
+              )}
+            </>
+          }
+        >
+          {usage.isLoading ? (
+            <p className="muted">Verificando se a receita já foi usada…</p>
+          ) : lotsUsing > 0 ? (
+            <Alert kind="warn">
+              Não é possível excluir: a receita foi usada em {lotsUsing} lote(s) e o histórico precisa ser preservado.
+              {deleting.active ? ' Inative a receita para impedir novos usos.' : ' Ela já está inativa.'}
+            </Alert>
+          ) : (
+            <p>Esta receita nunca foi usada em lotes e pode ser excluída, junto com a lista de ingredientes dela. A exclusão fica registrada na auditoria.</p>
+          )}
+        </Modal>
       )}
       {dup && (
         <Modal title="Duplicar receita" onClose={() => setDup(null)} footer={<><button className="btn" onClick={() => setDup(null)}>Cancelar</button><button className="btn btn-primary" onClick={doDuplicate}><Copy size={18} /> Duplicar</button></>}>

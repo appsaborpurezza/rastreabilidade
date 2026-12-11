@@ -10,7 +10,9 @@ import type {
   Profile,
   Recipe,
   RecipeLine,
+  ReleaseStatus,
   Settings,
+  SpiritReceipt,
   TraceRow,
   TrackingRequirements,
 } from './types';
@@ -51,7 +53,7 @@ export async function fetchDashboard(): Promise<Dashboard> {
 }
 
 // ---------------- Ingredientes ----------------
-const ING_COLS = 'id, code, name, default_unit, tracking_requirements, notes, active, created_at, created_by';
+const ING_COLS = 'id, code, name, default_unit, tracking_requirements, kind, notes, active, created_at, created_by';
 export async function listIngredients(): Promise<Ingredient[]> {
   return run(supabase.from('rast_ingredients').select(ING_COLS).order('name'));
 }
@@ -59,7 +61,8 @@ export interface IngredientInput {
   code: string | null;
   name: string;
   default_unit: string;
-  tracking_requirements: TrackingRequirements;
+  tracking_requirements?: TrackingRequirements;
+  kind: Ingredient['kind'];
   notes: string | null;
   active: boolean;
 }
@@ -69,6 +72,17 @@ export async function saveIngredient(id: string | null, input: IngredientInput):
 }
 export async function setIngredientActive(id: string, active: boolean): Promise<void> {
   await run(supabase.from('rast_ingredients').update({ active }).eq('id', id).select('id').single());
+}
+/** Exclusão segura: o servidor só exclui cadastros nunca usados e explica o motivo do bloqueio. */
+export async function deleteIngredient(id: string): Promise<{ deleted: boolean }> {
+  return run(supabase.rpc('rast_delete_ingredient', { p_id: id }));
+}
+export interface CatalogUsage {
+  ingredients: Record<string, { recipes: number; lots: number }>;
+  recipes: Record<string, { lots: number }>;
+}
+export async function catalogUsage(): Promise<CatalogUsage> {
+  return run(supabase.rpc('rast_catalog_usage'));
 }
 
 // ---------------- Receitas ----------------
@@ -104,17 +118,34 @@ export async function saveRecipe(id: string | null, r: RecipeInput): Promise<Rec
 export async function setRecipeActive(id: string, active: boolean) {
   return run(supabase.rpc('rast_set_recipe_active', { p_id: id, p_active: active }));
 }
+export async function deleteRecipe(id: string): Promise<{ deleted: boolean }> {
+  return run(supabase.rpc('rast_delete_recipe', { p_id: id }));
+}
 export async function duplicateRecipe(id: string, name: string | null): Promise<Recipe> {
   return run(supabase.rpc('rast_duplicate_recipe', { p_id: id, p_name: name }));
 }
 
 // ---------------- Configurações ----------------
 export async function getSettings(): Promise<Settings> {
-  return run(supabase.from('rast_settings').select('id, lot_prefix, next_lot_number, lot_padding, updated_at').eq('id', 1).single());
+  return run(
+    supabase
+      .from('rast_settings')
+      .select('id, lot_prefix, next_lot_number, lot_padding, spirit_prefix, spirit_next_number, spirit_padding, updated_at')
+      .eq('id', 1)
+      .single(),
+  );
 }
 export async function getLastLotNumber(): Promise<{ lot_number: string; numeric_sequence: number } | null> {
   return run(
     supabase.from('rast_production_lots').select('lot_number, numeric_sequence').order('numeric_sequence', { ascending: false }).limit(1).maybeSingle(),
+  );
+}
+export async function updateSpiritSettings(prefix: string, next: number, padding: number, reason: string | null) {
+  return run(supabase.rpc('rast_update_spirit_settings', { p_prefix: prefix, p_next: next, p_padding: padding, p_reason: reason }));
+}
+export async function getLastSpiritNumber(): Promise<{ internal_lot: string; numeric_sequence: number } | null> {
+  return run(
+    supabase.from('rast_spirit_receipts').select('internal_lot, numeric_sequence').order('numeric_sequence', { ascending: false }).limit(1).maybeSingle(),
   );
 }
 export async function updateSettings(prefix: string, next: number, padding: number, reason: string | null) {
@@ -124,7 +155,7 @@ export async function updateSettings(prefix: string, next: number, padding: numb
 // ---------------- Lotes ----------------
 const LOT_COLS =
   'id, lot_number, numeric_sequence, recipe_id, recipe_name_snapshot, recipe_code_snapshot, status, production_date, created_at, created_by, created_by_name, finalized_at, finalized_by_name, produced_quantity, produced_unit, notes, version, correction_count, cancelled_at, cancelled_by_name, cancellation_reason';
-const LOT_DETAIL = `${LOT_COLS}, rast_production_lot_ingredients(id, production_lot_id, ingredient_id, ingredient_name_snapshot, ingredient_code_snapshot, reference_quantity, unit, required, tracking_requirements_snapshot, display_order, rast_ingredient_records(id, production_lot_ingredient_id, product_name, manufacturer_name, manufacturer_lot, manufacturing_date, expiration_date, quantity, unit, version, created_at, created_by, updated_at))`;
+const LOT_DETAIL = `${LOT_COLS}, rast_production_lot_ingredients(id, production_lot_id, ingredient_id, ingredient_name_snapshot, ingredient_code_snapshot, reference_quantity, unit, required, tracking_requirements_snapshot, ingredient_kind, display_order, rast_ingredient_records(id, production_lot_ingredient_id, product_name, manufacturer_name, manufacturer_lot, manufacturing_date, expiration_date, quantity, unit, spirit_receipt_id, internal_lot_snapshot, supplier_name_snapshot, invoice_number_snapshot, barrel_id_snapshot, version, created_at, created_by, updated_at))`;
 
 export async function createLot(requestId: string): Promise<{ id: string; lot_number: string; reused: boolean }> {
   return run(supabase.rpc('rast_create_lot', { p_request_id: requestId }));
@@ -244,10 +275,43 @@ export async function listLots(f: LotFilters, page: number, pageSize: number): P
   return { rows: (res.data ?? []) as LotListRow[], total: res.count ?? 0 };
 }
 
-export async function listLotsForExport(f: LotFilters): Promise<LotListRow[]> {
-  let q = supabase.from('rast_production_lots').select(LIST_COLS);
-  q = applyLotFilters(q, f);
-  return run(q.order('created_at', { ascending: false }).limit(5000));
+/** Exportação completa: busca todas as páginas (sem limite total). */
+export async function listLotsForExport(f: LotFilters, onProgress?: (n: number) => void): Promise<LotListRow[]> {
+  const all: LotListRow[] = [];
+  const size = 1000;
+  for (let page = 0; ; page++) {
+    let q = supabase.from('rast_production_lots').select(LIST_COLS);
+    q = applyLotFilters(q, f);
+    const rows = await run<LotListRow[]>(q.order('created_at', { ascending: false }).order('id').range(page * size, page * size + size - 1));
+    all.push(...rows);
+    onProgress?.(all.length);
+    if (rows.length < size) break;
+  }
+  return all;
+}
+
+export interface ReuseRecord {
+  product_name: string;
+  manufacturer_name: string | null;
+  manufacturer_lot: string | null;
+  manufacturing_date: string | null;
+  expiration_date: string | null;
+  unit: string;
+  previous_quantity: string | number;
+  spirit_receipt_id: string | null;
+  internal_lot: string | null;
+  supplier_name: string | null;
+  invoice_number: string | null;
+  barrel_id: string | null;
+  release_status: ReleaseStatus | null;
+  block_reason: string | null;
+}
+export interface LastLotSources {
+  source: { id: string; lot_number: string; production_date: string; finalized_at: string } | null;
+  items: { lot_ingredient_id: string; ingredient_id: string; ingredient_name: string; ingredient_kind: string; records: ReuseRecord[] }[];
+}
+export async function lastLotSources(lotId: string): Promise<LastLotSources> {
+  return run(supabase.rpc('rast_last_lot_sources', { p_lot_id: lotId }));
 }
 
 export async function listResponsibles(): Promise<{ user_id: string; full_name: string }[]> {
@@ -260,23 +324,123 @@ export interface TraceFilters {
   product?: string;
   manufacturer?: string;
   manufacturerLot?: string;
+  spiritLot?: string;
+  supplier?: string;
+  invoice?: string;
+  spiritReceiptId?: string;
   dateFrom?: string;
   dateTo?: string;
 }
-export async function traceMaterial(f: TraceFilters): Promise<TraceRow[]> {
-  return run(
-    supabase.rpc('rast_trace_material', {
+export interface TracePage {
+  rows: TraceRow[];
+  totalRows: number;
+  totalLots: number;
+}
+export const TRACE_PAGE = 200;
+export async function traceSearch(f: TraceFilters, limit = TRACE_PAGE, offset = 0): Promise<TracePage> {
+  const rows = await run<TraceRow[]>(
+    supabase.rpc('rast_trace_search', {
       p_ingredient: f.ingredient || null,
       p_product: f.product || null,
       p_manufacturer: f.manufacturer || null,
       p_manufacturer_lot: f.manufacturerLot || null,
+      p_spirit_lot: f.spiritLot || null,
+      p_supplier: f.supplier || null,
+      p_invoice: f.invoice || null,
+      p_spirit_receipt_id: f.spiritReceiptId || null,
       p_date_from: f.dateFrom || null,
       p_date_to: f.dateTo || null,
+      p_limit: limit,
+      p_offset: offset,
     }),
+  );
+  return { rows, totalRows: Number(rows[0]?.total_rows ?? 0), totalLots: Number(rows[0]?.total_lots ?? 0) };
+}
+/** Todas as linhas da pesquisa, página a página (para exportação completa). */
+export async function traceSearchAll(f: TraceFilters, onProgress?: (n: number, total: number) => void): Promise<TracePage> {
+  const size = 1000;
+  const first = await traceSearch(f, size, 0);
+  const rows = [...first.rows];
+  onProgress?.(rows.length, first.totalRows);
+  while (rows.length < first.totalRows) {
+    const next = await traceSearch(f, size, rows.length);
+    if (next.rows.length === 0) break;
+    rows.push(...next.rows);
+    onProgress?.(rows.length, first.totalRows);
+  }
+  return { rows, totalRows: first.totalRows, totalLots: first.totalLots };
+}
+
+// ---------------- Aguardente ----------------
+const SPIRIT_COLS =
+  'id, internal_lot, numeric_sequence, product_name, manufacturer_name, supplier_name, invoice_number, received_date, quantity_liters, barrel_id, manufacturer_lot, manufacturing_date, expiration_date, missing_info_justification, notes, release_status, release_reason, released_at, released_by_name, version, created_at, created_by, created_by_name, updated_at';
+export interface SpiritListRow {
+  receipt: SpiritReceipt;
+  used_in_lots: number;
+  total_count: number;
+}
+export async function searchSpiritReceipts(
+  query: string,
+  status: ReleaseStatus | '',
+  onlySelectable: boolean,
+  limit = 50,
+  offset = 0,
+): Promise<{ rows: SpiritListRow[]; total: number }> {
+  const rows = await run<SpiritListRow[]>(
+    supabase.rpc('rast_spirit_search', {
+      p_query: query.trim() || null,
+      p_status: status || null,
+      p_only_selectable: onlySelectable,
+      p_limit: limit,
+      p_offset: offset,
+    }),
+  );
+  return { rows, total: Number(rows[0]?.total_count ?? 0) };
+}
+export async function getSpiritReceipt(id: string): Promise<SpiritReceipt> {
+  return run(supabase.from('rast_spirit_receipts').select(SPIRIT_COLS).eq('id', id).single());
+}
+export async function getSpiritReceiptsByIds(ids: string[]): Promise<SpiritReceipt[]> {
+  if (ids.length === 0) return [];
+  return run(supabase.from('rast_spirit_receipts').select(SPIRIT_COLS).in('id', ids));
+}
+export interface SpiritInput {
+  product_name: string;
+  manufacturer_name: string;
+  supplier_name: string;
+  invoice_number: string;
+  received_date: string;
+  quantity_liters: string;
+  barrel_id: string;
+  manufacturer_lot: string | null;
+  manufacturing_date: string | null;
+  expiration_date: string | null;
+  missing_info_justification: string | null;
+  notes: string | null;
+  release_status?: ReleaseStatus;
+}
+export async function createSpiritReceipt(requestId: string, data: SpiritInput): Promise<SpiritReceipt & { reused: boolean }> {
+  return run(supabase.rpc('rast_create_spirit_receipt', { p_request_id: requestId, p_data: data }));
+}
+export async function updateSpiritReceipt(id: string, version: number, data: SpiritInput, reason: string | null): Promise<SpiritReceipt> {
+  return run(supabase.rpc('rast_update_spirit_receipt', { p_id: id, p_expected_version: version, p_data: data, p_reason: reason }));
+}
+export async function setSpiritRelease(id: string, status: ReleaseStatus, reason: string | null): Promise<SpiritReceipt> {
+  return run(supabase.rpc('rast_set_spirit_release', { p_id: id, p_status: status, p_reason: reason }));
+}
+export async function spiritHistory(id: string): Promise<AuditLog[]> {
+  return run(
+    supabase
+      .from('rast_audit_logs')
+      .select('id, entity_type, entity_id, production_lot_id, action, previous_data, new_data, reason, performed_by_name, performed_at')
+      .eq('entity_type', 'aguardente')
+      .eq('entity_id', id)
+      .order('performed_at'),
   );
 }
 
-export async function suggestions(field: 'manufacturer' | 'product', ingredientId: string | null, q: string): Promise<string[]> {
+export type SuggestField = 'manufacturer' | 'product' | 'spirit_product' | 'spirit_manufacturer' | 'spirit_supplier';
+export async function suggestions(field: SuggestField, ingredientId: string | null, q: string): Promise<string[]> {
   const rows = await run<{ value: string }[]>(
     supabase.rpc('rast_suggestions', { p_field: field, p_ingredient_id: ingredientId, p_query: q }),
   );

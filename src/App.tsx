@@ -1,4 +1,5 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { LogOut } from 'lucide-react';
 import { useAuth } from './auth/AuthProvider';
@@ -19,6 +20,9 @@ const RecipeFormPage = lazy(() => import('./pages/RecipeForm'));
 const UsersPage = lazy(() => import('./pages/Users'));
 const SettingsPage = lazy(() => import('./pages/Settings'));
 const ManualPage = lazy(() => import('./pages/Manual'));
+const SpiritsPage = lazy(() => import('./pages/Spirits'));
+const SpiritFormPage = lazy(() => import('./pages/Spirits').then((m) => ({ default: m.SpiritFormPage })));
+const SpiritDetailPage = lazy(() => import('./pages/Spirits').then((m) => ({ default: m.SpiritDetailPage })));
 
 function AdminOnly({ children }: { children: ReactNode }) {
   const { isAdmin } = useAuth();
@@ -28,6 +32,14 @@ function AdminOnly({ children }: { children: ReactNode }) {
 
 export function App() {
   const { session, profile, loading, profileError, recovery, signOut } = useAuth();
+  const qc = useQueryClient();
+  const lastUser = useRef<string | null | undefined>(undefined);
+  const userId = session?.user.id ?? null;
+  // Troca de usuário no mesmo aparelho: descarta todos os dados em memória do usuário anterior.
+  useEffect(() => {
+    if (lastUser.current !== undefined && lastUser.current !== userId) qc.clear();
+    lastUser.current = userId;
+  }, [userId, qc]);
 
   if (loading) return <Loading label="Abrindo a Rastreabilidade…" />;
   if (!session) return <LoginPage />;
@@ -70,6 +82,10 @@ export function App() {
           <Route path="/lotes" element={<LotsPage />} />
           <Route path="/lotes/:id" element={<LotPage />} />
           <Route path="/rastreabilidade" element={<TracePage />} />
+          <Route path="/aguardente" element={<SpiritsPage />} />
+          <Route path="/aguardente/novo" element={<SpiritFormPage />} />
+          <Route path="/aguardente/:id" element={<SpiritDetailPage />} />
+          <Route path="/aguardente/:id/editar" element={<SpiritFormPage />} />
           <Route path="/ingredientes" element={<AdminOnly><IngredientsPage /></AdminOnly>} />
           <Route path="/receitas" element={<AdminOnly><RecipesPage /></AdminOnly>} />
           <Route path="/receitas/nova" element={<AdminOnly><RecipeFormPage /></AdminOnly>} />

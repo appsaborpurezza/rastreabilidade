@@ -12,6 +12,7 @@ import {
   Search,
   Settings,
   Users,
+  Wine,
   Wheat,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthProvider';
@@ -29,6 +30,7 @@ export function Layout({ children }: { children: ReactNode }) {
     { to: '/', label: 'Início', icon: Home, end: true },
     { to: '/lotes', label: 'Lotes registrados', icon: ClipboardList, end: false },
     { to: '/rastreabilidade', label: 'Rastreabilidade', icon: Search, end: false },
+    { to: '/aguardente', label: 'Aguardente', icon: Wine, end: false },
     ...(isAdmin
       ? [
           { to: '/ingredientes', label: 'Ingredientes', icon: Wheat, end: false },

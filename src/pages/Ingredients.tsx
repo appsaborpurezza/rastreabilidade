@@ -3,28 +3,21 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Pencil, Plus, Power, Search } from 'lucide-react';
-import { listIngredients, saveIngredient, setIngredientActive } from '../lib/api';
+import { Pencil, Plus, Power, Search, Trash2 } from 'lucide-react';
+import { catalogUsage, deleteIngredient, listIngredients, saveIngredient, setIngredientActive } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { formatDateBR, normalizeText, UNITS } from '../lib/format';
-import { EXEMPT_LABEL, type ExemptField, type Ingredient } from '../lib/types';
+import type { Ingredient } from '../lib/types';
 import { Alert, Field, Loading, Modal, useToast } from '../components/ui';
 
-const schema = z
-  .object({
-    code: z.string().trim().max(30, 'Máximo de 30 caracteres.'),
-    name: z.string().trim().min(2, 'Informe o nome do ingrediente.').max(120),
-    default_unit: z.enum(UNITS, { message: 'Escolha a unidade.' }),
-    notes: z.string().max(500),
-    active: z.boolean(),
-    exempt: z.array(z.enum(['manufacturer', 'manufacturer_lot', 'expiration_date'])),
-    justification: z.string(),
-    origin_hint: z.string().max(120),
-  })
-  .refine((d) => d.exempt.length === 0 || d.justification.trim().length >= 10, {
-    path: ['justification'],
-    message: 'Explique por que este ingrediente não tem esses dados (mínimo de 10 caracteres).',
-  });
+const schema = z.object({
+  code: z.string().trim().max(30, 'Máximo de 30 caracteres.'),
+  name: z.string().trim().min(2, 'Informe o nome do ingrediente.').max(120),
+  default_unit: z.enum(UNITS, { message: 'Escolha a unidade.' }),
+  notes: z.string().max(500),
+  active: z.boolean(),
+  kind: z.enum(['PADRAO', 'AGUARDENTE']),
+});
 type FormData = z.infer<typeof schema>;
 
 function IngredientForm({ ing, all, onClose, onSaved }: { ing: Ingredient | null; all: Ingredient[]; onClose: () => void; onSaved: () => void }) {
@@ -37,12 +30,9 @@ function IngredientForm({ ing, all, onClose, onSaved }: { ing: Ingredient | null
       default_unit: (ing?.default_unit as FormData['default_unit']) ?? 'kg',
       notes: ing?.notes ?? '',
       active: ing?.active ?? true,
-      exempt: ing?.tracking_requirements?.exempt ?? [],
-      justification: ing?.tracking_requirements?.justification ?? '',
-      origin_hint: ing?.tracking_requirements?.origin_hint ?? '',
+      kind: ing?.kind ?? 'PADRAO',
     },
   });
-  const exempt = watch('exempt');
   const name = watch('name');
   const similar = all.find((o) => o.id !== ing?.id && normalizeText(o.name) === normalizeText(name));
 
@@ -56,9 +46,8 @@ function IngredientForm({ ing, all, onClose, onSaved }: { ing: Ingredient | null
         default_unit: d.default_unit,
         notes: d.notes.trim() || null,
         active: d.active,
-        tracking_requirements: d.exempt.length
-          ? { exempt: d.exempt as ExemptField[], justification: d.justification.trim(), origin_hint: d.origin_hint.trim() || undefined }
-          : { exempt: [] },
+        kind: d.kind,
+        ...(ing ? {} : { tracking_requirements: { exempt: [] } }),
       });
       onSaved();
     } catch (e) {
@@ -89,21 +78,10 @@ function IngredientForm({ ing, all, onClose, onSaved }: { ing: Ingredient | null
         </div>
         <Field label="Observação (opcional)" htmlFor="i-notes"><textarea id="i-notes" className="textarea" {...register('notes')} /></Field>
         <fieldset className="card card-tight stack-sm" style={{ boxShadow: 'none' }}>
-          <legend className="label">Ingrediente sem lote comercial (ex.: água da rede)</legend>
-          <p className="muted small">Marque somente se este ingrediente realmente não tem esses dados. A dispensa vale apenas para ele e fica registrada nos lotes como “Não aplicável”.</p>
-          {(Object.keys(EXEMPT_LABEL) as ExemptField[]).map((f) => (
-            <label key={f} className="check"><input type="checkbox" value={f} {...register('exempt')} /> Dispensar {EXEMPT_LABEL[f].toLowerCase()}</label>
-          ))}
-          {exempt.length > 0 && (
-            <>
-              <Field label="Justificativa técnica" required htmlFor="i-just" error={formState.errors.justification?.message}>
-                <textarea id="i-just" className="textarea" {...register('justification')} placeholder="Ex.: água tratada da rede pública, sem fabricante nem lote." />
-              </Field>
-              <Field label="Origem sugerida (preenche o campo de identificação)" htmlFor="i-orig">
-                <input id="i-orig" className="input" {...register('origin_hint')} placeholder="Ex.: Rede pública de abastecimento" />
-              </Field>
-            </>
-          )}
+          <legend className="label">Rastreabilidade</legend>
+          <label className="check"><input type="radio" value="PADRAO" {...register('kind')} /> Padrão: produto, fabricante, lote do fabricante, validade e quantidade obrigatórios</label>
+          <label className="check"><input type="radio" value="AGUARDENTE" {...register('kind')} /> Aguardente: o líder escolhe o lote interno do recebimento (AG) e informa a quantidade</label>
+          <p className="muted small">Somente a aguardente tem tratamento diferenciado. Lotes já registrados não mudam.</p>
         </fieldset>
         {error && <Alert kind="error">{error}</Alert>}
       </form>
@@ -118,6 +96,28 @@ export default function IngredientsPage() {
   const [search, setSearch] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [editing, setEditing] = useState<Ingredient | null | 'new'>(null);
+  const [deleting, setDeleting] = useState<Ingredient | null>(null);
+  const [busy, setBusy] = useState(false);
+  const usage = useQuery({ queryKey: ['catalog-usage'], queryFn: catalogUsage, staleTime: 30_000 });
+  const use = deleting ? usage.data?.ingredients[deleting.id] : undefined;
+  const inUse = !!use && (use.recipes > 0 || use.lots > 0);
+
+  const doDelete = async () => {
+    if (!deleting) return;
+    setBusy(true);
+    try {
+      await deleteIngredient(deleting.id);
+      toast('Ingrediente excluído.');
+      setDeleting(null);
+      qc.invalidateQueries({ queryKey: ['ingredients'] });
+      qc.invalidateQueries({ queryKey: ['catalog-usage'] });
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+      qc.invalidateQueries({ queryKey: ['catalog-usage'] });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const rows = useMemo(() => {
     const t = normalizeText(search);
@@ -128,6 +128,7 @@ export default function IngredientsPage() {
     try {
       await setIngredientActive(i.id, !i.active);
       toast(i.active ? 'Ingrediente inativado.' : 'Ingrediente reativado.');
+      setDeleting(null);
       qc.invalidateQueries({ queryKey: ['ingredients'] });
     } catch (e) {
       toast(errorMessage(e), 'error');
@@ -151,19 +152,20 @@ export default function IngredientsPage() {
       {q.data && (
         <div className="table-wrap">
           <table className="table table-cards">
-            <thead><tr><th>Nome</th><th>Código</th><th>Unidade</th><th>Sem lote comercial</th><th>Situação</th><th>Criado em</th><th></th></tr></thead>
+            <thead><tr><th>Nome</th><th>Código</th><th>Unidade</th><th>Rastreabilidade</th><th>Situação</th><th>Criado em</th><th></th></tr></thead>
             <tbody>
               {rows.map((i) => (
                 <tr key={i.id}>
                   <td data-label="Nome"><strong>{i.name}</strong>{i.notes && <div className="muted small">{i.notes}</div>}</td>
                   <td data-label="Código">{i.code ?? '—'}</td>
                   <td data-label="Unidade">{i.default_unit}</td>
-                  <td data-label="Sem lote comercial">{i.tracking_requirements?.exempt?.length ? <span className="badge badge-info">Dispensa configurada</span> : '—'}</td>
+                  <td data-label="Rastreabilidade">{i.kind === 'AGUARDENTE' ? <span className="badge badge-info">Aguardente (lote interno AG)</span> : 'Padrão'}</td>
                   <td data-label="Situação">{i.active ? <span className="badge badge-done">Ativo</span> : <span className="badge badge-cancel">Inativo</span>}</td>
                   <td data-label="Criado em">{formatDateBR(i.created_at.slice(0, 10))}</td>
                   <td className="actions nowrap">
                     <button className="btn btn-ghost" onClick={() => setEditing(i)}><Pencil size={16} /> Editar</button>
                     <button className="btn btn-ghost" onClick={() => toggle(i)}><Power size={16} /> {i.active ? 'Inativar' : 'Reativar'}</button>
+                    <button className="btn btn-ghost" onClick={() => setDeleting(i)} aria-label={`Excluir ${i.name}`}><Trash2 size={16} /> Excluir</button>
                   </td>
                 </tr>
               ))}
@@ -171,6 +173,33 @@ export default function IngredientsPage() {
           </table>
           {rows.length === 0 && <div className="empty"><Search size={20} /> Nenhum ingrediente encontrado.</div>}
         </div>
+      )}
+      {deleting && (
+        <Modal
+          title={`Excluir “${deleting.name}”?`}
+          onClose={() => setDeleting(null)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setDeleting(null)}>Voltar</button>
+              {inUse ? (
+                deleting.active && <button className="btn btn-primary" onClick={() => toggle(deleting)}><Power size={18} /> Inativar</button>
+              ) : (
+                <button className="btn btn-danger" onClick={doDelete} disabled={busy || usage.isLoading}><Trash2 size={18} /> Excluir</button>
+              )}
+            </>
+          }
+        >
+          {usage.isLoading ? (
+            <p className="muted">Verificando se o ingrediente já foi usado…</p>
+          ) : inUse ? (
+            <Alert kind="warn">
+              Não é possível excluir: está em {use!.recipes} receita(s) e {use!.lots} lote(s). O histórico precisa ser preservado.
+              {deleting.active ? ' Inative o ingrediente para impedir novos usos.' : ' Ele já está inativo.'}
+            </Alert>
+          ) : (
+            <p>Este ingrediente nunca foi usado em receitas nem lotes e pode ser excluído. A exclusão fica registrada na auditoria.</p>
+          )}
+        </Modal>
       )}
       {editing && (
         <IngredientForm

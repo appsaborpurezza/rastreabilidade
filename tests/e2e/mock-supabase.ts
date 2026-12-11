@@ -16,6 +16,8 @@ export interface MockState {
   lots: Row[];
   lotIngs: Row[];
   records: Row[];
+  spirits: Row[];
+  tombstones: string[];
   audit: Row[];
   createCalls: number;
   offline: boolean;
@@ -31,13 +33,14 @@ const uuid = () => `10000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 
 export function initialState(): MockState {
-  const ing = (name: string, unit: string, exempt: string[] = []) => ({
+  const ing = (name: string, unit: string, kind = 'PADRAO') => ({
     id: uuid(), code: null, name, default_unit: unit, notes: null, active: true, created_at: new Date().toISOString(), created_by: null,
-    tracking_requirements: exempt.length ? { exempt, justification: 'Sem lote comercial (teste)', origin_hint: 'Rede pública de abastecimento' } : { exempt: [] },
+    tracking_requirements: { exempt: [] }, kind,
   });
   const farinha = ing('Farinha de trigo (teste)', 'kg');
-  const agua = ing('Água (teste)', 'L', ['manufacturer', 'manufacturer_lot', 'expiration_date']);
+  const agua = ing('Aguardente (teste)', 'L', 'AGUARDENTE');
   const sal = ing('Sal (teste)', 'kg');
+  const semUso = ing('Fermento (teste, nunca usado)', 'g');
   const recipe = { id: uuid(), code: 'T1', name: 'Massa de teste', description: null, notes: null, active: true, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
   return {
     users: [
@@ -46,17 +49,19 @@ export function initialState(): MockState {
       { id: 'u-inativo', email: 'inativo@teste.local', password: 'Senha123', profile: { user_id: 'u-inativo', full_name: 'Inativo Teste', email: 'inativo@teste.local', role: 'LIDER', active: false, must_change_password: false, created_at: new Date().toISOString() } },
       { id: 'u-erp', email: 'erp@teste.local', password: 'Senha123', profile: null },
     ],
-    ingredients: [farinha, agua, sal],
+    ingredients: [farinha, agua, sal, semUso],
     recipes: [recipe],
     recipeLines: [
       { id: uuid(), recipe_id: recipe.id, ingredient_id: farinha.id, reference_quantity: 100, unit: 'kg', required: true, display_order: 1 },
-      { id: uuid(), recipe_id: recipe.id, ingredient_id: agua.id, reference_quantity: 40, unit: 'L', required: true, display_order: 2 },
+      { id: uuid(), recipe_id: recipe.id, ingredient_id: agua.id, reference_quantity: 4, unit: 'L', required: true, display_order: 2 },
       { id: uuid(), recipe_id: recipe.id, ingredient_id: sal.id, reference_quantity: 2, unit: 'kg', required: true, display_order: 3 },
     ],
-    settings: { id: 1, lot_prefix: '', next_lot_number: 125, lot_padding: 6, updated_at: new Date().toISOString() },
+    settings: { id: 1, lot_prefix: '', next_lot_number: 125, lot_padding: 6, spirit_prefix: 'AG-', spirit_next_number: 1, spirit_padding: 6, updated_at: new Date().toISOString() },
     lots: [],
     lotIngs: [],
     records: [],
+    spirits: [],
+    tombstones: [],
     audit: [],
     createCalls: 0,
     offline: false,
@@ -87,6 +92,10 @@ function filterRows(rows: Row[], params: URLSearchParams): Row[] {
     if (op === 'ilike') {
       const needle = val.replace(/%/g, '').toLowerCase();
       out = out.filter((r) => String(r[k] ?? '').toLowerCase().includes(needle));
+    }
+    if (op === 'in') {
+      const list = val.replace(/^\(|\)$/g, '').split(',').map((x) => x.replace(/"/g, ''));
+      out = out.filter((r) => list.includes(String(r[k])));
     }
     if (op === 'gte') out = out.filter((r) => String(r[k]) >= val);
     if (op === 'lte') out = out.filter((r) => String(r[k]) <= val);
@@ -139,6 +148,7 @@ export async function installMock(page: Page, s: MockState) {
       else if (table === 'rast_settings') rows = [s.settings];
       else if (table === 'rast_production_lots') rows = s.lots.map((l) => (url.searchParams.get('select')?.includes('rast_production_lot_ingredients') ? lotDetail(s, l) : l));
       else if (table === 'rast_audit_logs') rows = s.audit;
+      else if (table === 'rast_spirit_receipts') rows = [...s.spirits].sort((a, b) => a.numeric_sequence - b.numeric_sequence);
       if (method !== 'GET') return pgError(route, 403, 'permission denied', '42501');
       rows = filterRows(rows, url.searchParams);
       const order = url.searchParams.get('order');
@@ -194,7 +204,7 @@ export async function installMock(page: Page, s: MockState) {
       s.lotIngs = s.lotIngs.filter((li) => li.production_lot_id !== lot.id);
       s.recipeLines.filter((l) => l.recipe_id === r.id).forEach((l, i) => {
         const ing = s.ingredients.find((x) => x.id === l.ingredient_id)!;
-        s.lotIngs.push({ id: uuid(), production_lot_id: lot.id, ingredient_id: ing.id, ingredient_name_snapshot: ing.name, ingredient_code_snapshot: null, reference_quantity: l.reference_quantity, unit: l.unit, required: l.required, tracking_requirements_snapshot: ing.tracking_requirements, display_order: i + 1 });
+        s.lotIngs.push({ id: uuid(), production_lot_id: lot.id, ingredient_id: ing.id, ingredient_name_snapshot: ing.name, ingredient_code_snapshot: null, reference_quantity: l.reference_quantity, unit: l.unit, required: l.required, tracking_requirements_snapshot: ing.tracking_requirements, ingredient_kind: ing.kind, display_order: i + 1 });
       });
       Object.assign(lot, { recipe_id: r.id, recipe_name_snapshot: r.name, version: lot.version + 1 });
       return json({ id: lot.id, version: lot.version, unchanged: false });
@@ -203,7 +213,17 @@ export async function installMock(page: Page, s: MockState) {
       const li = s.lotIngs.find((x) => x.id === body.p_lot_ingredient_id)!;
       const lot = s.lots.find((l) => l.id === li.production_lot_id)!;
       if (lot.status !== 'EM_ABERTO') return pgError(route, 400, 'Este lote já foi concluído e não pode ser editado diretamente.', 'P0001', 'LOTE_FECHADO');
-      const d = body.p_data;
+      let d = body.p_data;
+      if (s.tombstones.includes(body.p_record_id)) return pgError(route, 400, 'Este registro foi removido. Ele não será recriado.', 'P0001', 'REMOVIDO');
+      if (li.ingredient_kind === 'AGUARDENTE') {
+        const sp = s.spirits.find((x) => x.id === d.spirit_receipt_id);
+        if (!sp) return pgError(route, 400, 'Selecione o lote interno da aguardente.', 'P0001', 'AGUARDENTE_OBRIGATORIA');
+        if (sp.release_status !== 'LIBERADO') return pgError(route, 400, `O lote interno ${sp.internal_lot} não está liberado.`, 'P0001', 'AGUARDENTE_NAO_LIBERADA');
+        d = { ...d, product_name: sp.product_name, manufacturer_name: sp.manufacturer_name, manufacturer_lot: sp.manufacturer_lot, manufacturing_date: sp.manufacturing_date,
+          expiration_date: sp.expiration_date, internal_lot_snapshot: sp.internal_lot, supplier_name_snapshot: sp.supplier_name, invoice_number_snapshot: sp.invoice_number, barrel_id_snapshot: sp.barrel_id };
+      } else if (!d.manufacturer_name || !d.manufacturer_lot || !d.expiration_date) {
+        return pgError(route, 400, `${li.ingredient_name_snapshot}: informe fabricante, lote do fabricante e validade.`, 'P0001', 'CAMPO_OBRIGATORIO');
+      }
       if (d.expiration_date && d.expiration_date < lot.production_date) return pgError(route, 400, `${li.ingredient_name_snapshot}: matéria-prima vencida.`, 'P0001', 'VENCIDO');
       let rec = s.records.find((r) => r.id === body.p_record_id);
       if (!rec) {
@@ -218,6 +238,7 @@ export async function installMock(page: Page, s: MockState) {
     }
     if (fn === 'rast_delete_record') {
       s.records = s.records.filter((r) => r.id !== body.p_record_id);
+      s.tombstones.push(body.p_record_id);
       return json({ deleted: true });
     }
     if (fn === 'rast_finalize_lot') {
@@ -231,16 +252,96 @@ export async function installMock(page: Page, s: MockState) {
     }
     if (fn === 'rast_suggestions') return json([{ value: 'Moinho Exemplo', uses: 3 }]);
     if (fn === 'rast_list_responsibles') return json(s.users.filter((u) => u.profile).map((u) => ({ user_id: u.id, full_name: u.profile!.full_name })));
-    if (fn === 'rast_trace_material') {
-      const rows = s.records
-        .filter((r) => !body.p_manufacturer_lot || String(r.manufacturer_lot).toLowerCase().includes(String(body.p_manufacturer_lot).toLowerCase()))
-        .filter((r) => !body.p_manufacturer || String(r.manufacturer_name).toLowerCase().includes(String(body.p_manufacturer).toLowerCase()))
+    if (fn === 'rast_trace_search') {
+      const has = (v: unknown, q: unknown) => !q || String(v ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').includes(String(q).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''));
+      const all = s.records
         .map((r) => {
           const li = s.lotIngs.find((x) => x.id === r.production_lot_ingredient_id)!;
           const l = s.lots.find((x) => x.id === li.production_lot_id)!;
-          return { lot_id: l.id, lot_number: l.lot_number, production_date: l.production_date, status: l.status, recipe_name: l.recipe_name_snapshot, created_by_name: l.created_by_name, ingredient_name: li.ingredient_name_snapshot, ...r };
-        });
-      return json(rows);
+          return { lot_id: l.id, lot_number: l.lot_number, production_date: l.production_date, status: l.status, recipe_name: l.recipe_name_snapshot, created_by_name: l.created_by_name,
+            ingredient_name: li.ingredient_name_snapshot, product_name: r.product_name, manufacturer_name: r.manufacturer_name, manufacturer_lot: r.manufacturer_lot,
+            manufacturing_date: r.manufacturing_date, expiration_date: r.expiration_date, quantity: r.quantity, unit: r.unit, internal_lot: r.internal_lot_snapshot ?? null,
+            supplier_name: r.supplier_name_snapshot ?? null, invoice_number: r.invoice_number_snapshot ?? null, barrel_id: r.barrel_id_snapshot ?? null, spirit_receipt_id: r.spirit_receipt_id ?? null };
+        })
+        .filter((r) => has(r.ingredient_name, body.p_ingredient) && has(r.product_name, body.p_product) && has(r.manufacturer_name, body.p_manufacturer)
+          && has(r.manufacturer_lot, body.p_manufacturer_lot) && has(r.internal_lot, body.p_spirit_lot) && has(r.supplier_name, body.p_supplier) && has(r.invoice_number, body.p_invoice)
+          && (!body.p_spirit_receipt_id || r.spirit_receipt_id === body.p_spirit_receipt_id))
+        .sort((a, b) => b.lot_number.localeCompare(a.lot_number));
+      const totalLots = new Set(all.map((r) => r.lot_id)).size;
+      return json(all.slice(body.p_offset ?? 0, (body.p_offset ?? 0) + (body.p_limit ?? 200)).map(({ spirit_receipt_id: _x, ...r }) => ({ ...r, total_rows: all.length, total_lots: totalLots })));
+    }
+    if (fn === 'rast_spirit_search') {
+      const q = String(body.p_query ?? '').toLowerCase();
+      const rows = [...s.spirits]
+        .filter((r) => !q || [r.internal_lot, r.barrel_id, r.manufacturer_name, r.supplier_name, r.invoice_number].some((v) => String(v).toLowerCase().includes(q)))
+        .filter((r) => !body.p_status || r.release_status === body.p_status)
+        .filter((r) => !body.p_only_selectable || (r.release_status === 'LIBERADO' && (!r.expiration_date || r.expiration_date >= today())))
+        .sort((a, b) => b.numeric_sequence - a.numeric_sequence);
+      return json(rows.slice(body.p_offset ?? 0, (body.p_offset ?? 0) + (body.p_limit ?? 50)).map((r) => ({
+        receipt: r, used_in_lots: new Set(s.records.filter((x) => x.spirit_receipt_id === r.id).map((x) => x.production_lot_ingredient_id)).size, total_count: rows.length,
+      })));
+    }
+    if (fn === 'rast_create_spirit_receipt') {
+      s.createCalls++;
+      await new Promise((r) => setTimeout(r, 300));
+      const ex = s.spirits.find((r) => r.request_id === body.p_request_id);
+      if (ex) return json({ ...ex, reused: true });
+      const d = body.p_data;
+      const status = d.release_status ?? 'PENDENTE';
+      if (status !== 'PENDENTE' && !admin) return pgError(route, 403, 'Somente o Administrador libera ou bloqueia recebimentos.', '42501', 'SOMENTE_ADMIN');
+      const num = s.settings.spirit_next_number++;
+      const r = { id: uuid(), request_id: body.p_request_id, internal_lot: s.settings.spirit_prefix + String(num).padStart(s.settings.spirit_padding, '0'), numeric_sequence: num,
+        ...d, release_status: status, release_reason: null, released_at: status === 'PENDENTE' ? null : new Date().toISOString(), released_by_name: status === 'PENDENTE' ? null : profile!.full_name,
+        version: 1, created_at: new Date().toISOString(), created_by: me!.id, created_by_name: profile!.full_name, updated_at: new Date().toISOString() };
+      s.spirits.push(r);
+      s.audit.push({ id: uuid(), entity_type: 'aguardente', entity_id: r.id, production_lot_id: null, action: 'CRIADO', previous_data: null, new_data: r, reason: null, performed_by_name: profile!.full_name, performed_at: new Date().toISOString() });
+      return json({ ...r, reused: false });
+    }
+    if (fn === 'rast_set_spirit_release') {
+      if (!admin) return pgError(route, 403, 'Somente o Administrador pode realizar esta ação.', '42501', 'SOMENTE_ADMIN');
+      const r = s.spirits.find((x) => x.id === body.p_id)!;
+      const prev = r.release_status;
+      Object.assign(r, { release_status: body.p_status, release_reason: body.p_reason, released_at: new Date().toISOString(), released_by_name: profile!.full_name, version: r.version + 1 });
+      s.audit.push({ id: uuid(), entity_type: 'aguardente', entity_id: r.id, production_lot_id: null, action: 'SITUACAO_' + body.p_status, previous_data: { release_status: prev }, new_data: { release_status: r.release_status }, reason: body.p_reason, performed_by_name: profile!.full_name, performed_at: new Date().toISOString() });
+      return json(r);
+    }
+    if (fn === 'rast_update_spirit_settings') {
+      if (!admin) return pgError(route, 403, 'Somente o Administrador pode realizar esta ação.', '42501', 'SOMENTE_ADMIN');
+      Object.assign(s.settings, { spirit_prefix: body.p_prefix, spirit_next_number: body.p_next, spirit_padding: body.p_padding });
+      return json(s.settings);
+    }
+    if (fn === 'rast_last_lot_sources') {
+      const lot = s.lots.find((l) => l.id === body.p_lot_id)!;
+      const src = [...s.lots].filter((l) => l.status === 'CONCLUIDO' && l.recipe_id === lot.recipe_id && l.id !== lot.id).pop();
+      if (!src) return json({ source: null, items: [] });
+      const items = s.lotIngs.filter((li) => li.production_lot_id === lot.id).map((li) => {
+        const srcLi = s.lotIngs.find((x) => x.production_lot_id === src.id && x.ingredient_id === li.ingredient_id);
+        const recs = srcLi ? s.records.filter((r) => r.production_lot_ingredient_id === srcLi.id) : [];
+        return { lot_ingredient_id: li.id, ingredient_id: li.ingredient_id, ingredient_name: li.ingredient_name_snapshot, ingredient_kind: li.ingredient_kind,
+          records: recs.map((r) => {
+            const sp = r.spirit_receipt_id ? s.spirits.find((x) => x.id === r.spirit_receipt_id) : null;
+            const block = sp && sp.release_status !== 'LIBERADO' ? 'lote interno não liberado' : r.expiration_date && r.expiration_date < lot.production_date ? 'vencido' : null;
+            return { product_name: r.product_name, manufacturer_name: r.manufacturer_name, manufacturer_lot: r.manufacturer_lot, manufacturing_date: r.manufacturing_date,
+              expiration_date: r.expiration_date, unit: r.unit, previous_quantity: r.quantity, spirit_receipt_id: r.spirit_receipt_id ?? null, internal_lot: sp?.internal_lot ?? null,
+              supplier_name: sp?.supplier_name ?? null, invoice_number: sp?.invoice_number ?? null, barrel_id: sp?.barrel_id ?? null, release_status: sp?.release_status ?? null, block_reason: block };
+          }) };
+      });
+      return json({ source: { id: src.id, lot_number: src.lot_number, production_date: src.production_date, finalized_at: src.finalized_at }, items });
+    }
+    if (fn === 'rast_catalog_usage') {
+      const ingredients: Record<string, { recipes: number; lots: number }> = {};
+      for (const i of s.ingredients) ingredients[i.id] = { recipes: s.recipeLines.filter((l) => l.ingredient_id === i.id).length, lots: s.lotIngs.filter((l) => l.ingredient_id === i.id).length };
+      const recipes: Record<string, { lots: number }> = {};
+      for (const r of s.recipes) recipes[r.id] = { lots: s.lots.filter((l) => l.recipe_id === r.id).length };
+      return json({ ingredients, recipes });
+    }
+    if (fn === 'rast_delete_ingredient') {
+      if (!admin) return pgError(route, 403, 'Somente o Administrador pode realizar esta ação.', '42501', 'SOMENTE_ADMIN');
+      if (s.recipeLines.some((l) => l.ingredient_id === body.p_id) || s.lotIngs.some((l) => l.ingredient_id === body.p_id)) {
+        return pgError(route, 400, 'Este ingrediente já foi usado em receitas ou lotes e não pode ser excluído. Inative-o.', 'P0001', 'EM_USO');
+      }
+      s.ingredients = s.ingredients.filter((i) => i.id !== body.p_id);
+      return json({ deleted: true });
     }
     if (fn === 'rast_update_settings') {
       if (!admin) return pgError(route, 403, 'Somente o Administrador pode realizar esta ação.', '42501', 'SOMENTE_ADMIN');
@@ -249,4 +350,50 @@ export async function installMock(page: Page, s: MockState) {
     }
     return pgError(route, 404, `função ${fn} não simulada`, 'PGRST202');
   });
+}
+
+// ---------------- Dados semeados para cenários específicos ----------------
+export function seedSpirit(s: MockState, over: Row = {}): Row {
+  const num = s.settings.spirit_next_number++;
+  const r = {
+    id: uuid(), request_id: uuid(), internal_lot: s.settings.spirit_prefix + String(num).padStart(s.settings.spirit_padding, '0'), numeric_sequence: num,
+    product_name: 'Aguardente de cana', manufacturer_name: 'Alambique Teste', supplier_name: 'Distribuidora Teste', invoice_number: `NF${1000 + num}`,
+    received_date: today(), quantity_liters: '200', barrel_id: `T-0${num}`, manufacturer_lot: null, manufacturing_date: null, expiration_date: null,
+    missing_info_justification: 'Fabricante não informa no tonel.', notes: null, release_status: 'LIBERADO', release_reason: null,
+    released_at: new Date().toISOString(), released_by_name: 'Admin Teste', version: 1, created_at: new Date().toISOString(), created_by: 'u-admin',
+    created_by_name: 'Admin Teste', updated_at: new Date().toISOString(), ...over,
+  };
+  s.spirits.push(r);
+  return r;
+}
+
+/** Lote concluído da receita de teste, com dois fabricantes de farinha, sal vencido e aguardente. */
+export function seedConcludedLot(s: MockState, spiritId: string) {
+  const recipe = s.recipes[0];
+  const num = s.settings.next_lot_number++;
+  const lot = {
+    id: uuid(), request_id: uuid(), lot_number: String(num).padStart(6, '0'), numeric_sequence: num, recipe_id: recipe.id, recipe_name_snapshot: recipe.name,
+    recipe_code_snapshot: null, status: 'CONCLUIDO', production_date: today(), created_at: new Date().toISOString(), created_by: 'u-lider', created_by_name: 'Líder Teste',
+    finalized_at: new Date().toISOString(), finalized_by_name: 'Líder Teste', produced_quantity: '1000', produced_unit: 'un', notes: null, version: 9, correction_count: 0,
+    cancelled_at: null, cancelled_by_name: null, cancellation_reason: null,
+  };
+  s.lots.push(lot);
+  const sp = s.spirits.find((x) => x.id === spiritId)!;
+  s.recipeLines.filter((l) => l.recipe_id === recipe.id).forEach((l, i) => {
+    const ing = s.ingredients.find((x) => x.id === l.ingredient_id)!;
+    const li = { id: uuid(), production_lot_id: lot.id, ingredient_id: ing.id, ingredient_name_snapshot: ing.name, ingredient_code_snapshot: null, reference_quantity: l.reference_quantity,
+      unit: l.unit, required: true, tracking_requirements_snapshot: { exempt: [] }, ingredient_kind: ing.kind, display_order: i + 1 };
+    s.lotIngs.push(li);
+    const base = { production_lot_ingredient_id: li.id, version: 1, created_at: new Date().toISOString(), created_by: 'u-lider', updated_at: new Date().toISOString(), unit: l.unit };
+    if (ing.kind === 'AGUARDENTE') {
+      s.records.push({ id: uuid(), ...base, product_name: sp.product_name, manufacturer_name: sp.manufacturer_name, manufacturer_lot: null, manufacturing_date: null, expiration_date: null,
+        quantity: '4', spirit_receipt_id: sp.id, internal_lot_snapshot: sp.internal_lot, supplier_name_snapshot: sp.supplier_name, invoice_number_snapshot: sp.invoice_number, barrel_id_snapshot: sp.barrel_id });
+    } else if (ing.name.startsWith('Farinha')) {
+      s.records.push({ id: uuid(), ...base, product_name: ing.name, manufacturer_name: 'Moinho Anterior', manufacturer_lot: 'MA-1', manufacturing_date: null, expiration_date: '2099-01-01', quantity: '60' });
+      s.records.push({ id: uuid(), ...base, product_name: ing.name, manufacturer_name: 'Moinho Anterior', manufacturer_lot: 'MA-2', manufacturing_date: null, expiration_date: '2099-01-01', quantity: '40' });
+    } else {
+      s.records.push({ id: uuid(), ...base, product_name: ing.name, manufacturer_name: 'Salineira Antiga', manufacturer_lot: 'SA-1', manufacturing_date: null, expiration_date: '2020-01-01', quantity: '2' });
+    }
+  });
+  return lot;
 }

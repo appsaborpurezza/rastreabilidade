@@ -29,12 +29,19 @@
 
 **Supabase Security Advisor** (após a aplicação): nenhum alerta novo das tabelas `rast_`. Restam dois avisos anteriores: tabela `operation_requests` do ERP sem política (não alterada, por ser do ERP) e proteção contra senhas vazadas desligada (recomendado ligar).
 
+**V1.1**
+- Backup `antes_rastreabilidade_v1_1` das 9 tabelas `rast_` gravado em `rast_private.erp_backups` antes da migration `rast_005_aguardente` (incremental, sem DROP nem exclusão de dados).
+- Recebimentos de aguardente: leitura só para membros ativos (RLS), sem gravação direta; criação, edição e liberação apenas por funções que conferem o perfil. Gatilho impede excluir recebimentos e alterar número AG. Liberação e bloqueio só pelo Administrador, com auditoria.
+- Exclusão de ingredientes e receitas só por função que confere uso; permissão DELETE direta retirada.
+- Rascunhos locais gravados por usuário e lote; a chave antiga (só por lote) é apagada sem ser lida. Cache de telas limpo na troca de usuário.
+- Registro removido não é recriado por um envio atrasado (o servidor recusa o mesmo identificador).
+
 ## Desempenho
 
 **Medido**
 - Build de produção: pacote principal 590 KB (173 KB gzip). A geração de PDF (jsPDF + AutoTable, ~560 KB) fica em pedaços separados carregados só ao tocar em PDF. Telas administrativas carregadas sob demanda.
 - Fonte Inter servida pelo próprio app (sem dependência de CDN externa).
-- Sem Realtime e sem consulta periódica. Listas paginadas no servidor. Pesquisa de matéria-prima limitada a 1000 resultados.
+- Sem Realtime e sem consulta periódica. Listas paginadas no servidor. V1.1: a pesquisa de matéria-prima não tem mais limite de 1000; vem em páginas de 200 com o total informado, e o CSV busca todas as páginas e confere se o total bate antes de gerar o arquivo.
 - Índices em número do lote, status, data, receita, responsável, ingrediente, fabricante e lote do fabricante (normalizados).
 - Salvamento automático com espera de 1,2 s, enviando apenas o registro alterado, com controle de versão.
 

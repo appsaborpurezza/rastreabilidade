@@ -2,15 +2,17 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, Download, Eye, FileText, History, Pencil, Plus, Printer } from 'lucide-react';
-import { cancelLot, correctLot, correctRecord, lotHistory } from '../lib/api';
+import { cancelLot, correctLot, correctRecord, getSpiritReceipt, lotHistory } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { formatDateBR, formatDateTimeBR, formatQuantity, formatTotals, parseQuantity, sumByUnit, UNITS } from '../lib/format';
-import type { AuditLog, IngredientRecord, Lot, LotIngredient } from '../lib/types';
+import type { AuditLog, IngredientRecord, Lot, LotIngredient, SpiritReceipt } from '../lib/types';
 import { emptyDraft, validateDraft, type RecordDraft, type RecordField } from '../lib/validation';
 import { lotPdfAction, type PdfAction } from '../lib/pdf';
 import { useAuth } from '../auth/AuthProvider';
 import { Alert, Field, Modal, StatusBadge, useToast } from './ui';
 import { RecordFields } from './RecordFields';
+import { SpiritFields } from './SpiritFields';
+import { draftFromRecord } from '../lib/useLotDrafts';
 
 const ACTION_LABEL: Record<string, string> = {
   CRIADO: 'Lote criado',
@@ -30,10 +32,19 @@ const FIELD_LABEL: Record<string, string> = {
   expiration_date: 'Validade',
   quantity: 'Quantidade',
   unit: 'Unidade',
+  internal_lot_snapshot: 'Lote interno da aguardente',
   produced_quantity: 'Quantidade produzida',
   produced_unit: 'Unidade produzida',
   notes: 'Observações',
   status: 'Status',
+  supplier_name: 'Fornecedor',
+  invoice_number: 'Nota fiscal',
+  received_date: 'Recebimento',
+  quantity_liters: 'Quantidade (L)',
+  barrel_id: 'Tonel',
+  missing_info_justification: 'Justificativa',
+  release_status: 'Situação',
+  release_reason: 'Motivo da situação',
 };
 
 function showVal(k: string, v: unknown): string {
@@ -43,7 +54,7 @@ function showVal(k: string, v: unknown): string {
   return String(v);
 }
 
-export function HistoryList({ items }: { items: AuditLog[] }) {
+export function HistoryList({ items, actionLabels }: { items: AuditLog[]; actionLabels?: Record<string, string> }) {
   if (!items.length) return <p className="muted">Sem registros no histórico.</p>;
   return (
     <div className="stack-sm">
@@ -54,7 +65,7 @@ export function HistoryList({ items }: { items: AuditLog[] }) {
         return (
           <div key={h.id} className="history-item">
             <div className="row-between">
-              <strong>{ACTION_LABEL[h.action] ?? h.action}</strong>
+              <strong>{actionLabels?.[h.action] ?? ACTION_LABEL[h.action] ?? h.action}</strong>
               <span className="muted small">{formatDateTimeBR(h.performed_at)} · {h.performed_by_name ?? '—'}</span>
             </div>
             {h.reason && <div className="small">Motivo: {h.reason}</div>}
@@ -74,8 +85,9 @@ export function HistoryList({ items }: { items: AuditLog[] }) {
   );
 }
 
-function na(li: LotIngredient, field: 'manufacturer' | 'manufacturer_lot' | 'expiration_date', v: string | null) {
+function na(li: LotIngredient, field: 'manufacturer' | 'manufacturer_lot' | 'expiration_date', v: string | null, r?: IngredientRecord) {
   if (v) return v;
+  if (r?.spirit_receipt_id) return <span className="muted"><em>Não informado</em></span>;
   return li.tracking_requirements_snapshot?.exempt?.includes(field) ? <span className="muted"><em>Não aplicável</em></span> : '—';
 }
 
@@ -110,11 +122,18 @@ export function LotComposition({ lot, onCorrect }: { lot: Lot; onCorrect?: (li: 
                   {i === 0 ? <strong>{li.ingredient_name_snapshot}</strong> : <span className="muted small">↳</span>}
                   {i === 0 && rows.length > 1 && <div className="muted small">Total: {total}</div>}
                 </td>
-                <td data-label="Produto">{r.product_name}</td>
-                <td data-label="Fabricante">{na(li, 'manufacturer', r.manufacturer_name)}</td>
-                <td data-label="Lote do fabricante">{na(li, 'manufacturer_lot', r.manufacturer_lot)}</td>
-                <td data-label="Fabricação">{formatDateBR(r.manufacturing_date) || '—'}</td>
-                <td data-label="Validade">{r.expiration_date ? formatDateBR(r.expiration_date) : na(li, 'expiration_date', null)}</td>
+                <td data-label="Produto">
+                  {r.product_name}
+                  {r.internal_lot_snapshot && (
+                    <div className="small">
+                      <strong className="lot-no">{r.internal_lot_snapshot}</strong> · Tonel {r.barrel_id_snapshot} · {r.supplier_name_snapshot} · NF {r.invoice_number_snapshot}
+                    </div>
+                  )}
+                </td>
+                <td data-label="Fabricante">{na(li, 'manufacturer', r.manufacturer_name, r)}</td>
+                <td data-label="Lote do fabricante">{na(li, 'manufacturer_lot', r.manufacturer_lot, r)}</td>
+                <td data-label="Fabricação">{formatDateBR(r.manufacturing_date) || (r.spirit_receipt_id ? <span className="muted"><em>Não informada</em></span> : '—')}</td>
+                <td data-label="Validade">{r.expiration_date ? formatDateBR(r.expiration_date) : na(li, 'expiration_date', null, r)}</td>
                 <td data-label="Quantidade" className="num nowrap">{formatQuantity(r.quantity)} {r.unit}</td>
                 {onCorrect && (
                   <td className="actions nowrap">
@@ -154,25 +173,22 @@ export function PdfButtons({ lot, history }: { lot: Lot; history: AuditLog[] }) 
 }
 
 function CorrectRecordDialog({ lot, li, record, onClose, onDone }: { lot: Lot; li: LotIngredient; record: IngredientRecord | null; onClose: () => void; onDone: () => void }) {
-  const exempt = li.tracking_requirements_snapshot?.exempt ?? [];
+  const isSpirit = li.ingredient_kind === 'AGUARDENTE';
   const [draft, setDraft] = useState<RecordDraft>(
-    record
-      ? {
-          product_name: record.product_name,
-          manufacturer_name: record.manufacturer_name ?? '',
-          manufacturer_lot: record.manufacturer_lot ?? '',
-          manufacturing_date: formatDateBR(record.manufacturing_date),
-          expiration_date: formatDateBR(record.expiration_date),
-          quantity: formatQuantity(record.quantity).replace(/\./g, ''),
-          unit: record.unit,
-        }
-      : emptyDraft(li.ingredient_name_snapshot, li.unit),
+    record ? draftFromRecord(record) : emptyDraft(isSpirit ? '' : li.ingredient_name_snapshot, li.unit),
   );
+  const [picked, setPicked] = useState<SpiritReceipt | null>(null);
+  const rq = useQuery({
+    queryKey: ['spirit', draft.spirit_receipt_id],
+    queryFn: () => getSpiritReceipt(draft.spirit_receipt_id),
+    enabled: isSpirit && !!draft.spirit_receipt_id && picked?.id !== draft.spirit_receipt_id,
+  });
+  const receipt = picked?.id === draft.spirit_receipt_id ? picked : rq.data;
   const [touched, setTouched] = useState<RecordField[]>([]);
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { errors, payload } = validateDraft(draft, exempt, lot.production_date);
+  const { errors, payload } = validateDraft(draft, li.ingredient_kind, lot.production_date);
 
   const submit = async () => {
     setTouched(Object.keys(draft) as RecordField[]);
@@ -200,19 +216,33 @@ function CorrectRecordDialog({ lot, li, record, onClose, onDone }: { lot: Lot; l
       }
     >
       <Alert kind="warn">Correção em lote concluído. O valor anterior, o novo valor, o seu usuário, a data e o motivo ficam registrados no histórico e na ficha do lote.</Alert>
-      <RecordFields
-        idPrefix="corr"
-        ingredientId={li.ingredient_id}
-        draft={draft}
-        errors={errors}
-        showErrorsFor={(f) => touched.includes(f)}
-        exempt={exempt}
-        originHint={li.tracking_requirements_snapshot?.origin_hint}
-        onChange={(f, v) => {
-          setDraft((d) => ({ ...d, [f]: v }));
-          setTouched((t) => (t.includes(f) ? t : [...t, f]));
-        }}
-      />
+      {isSpirit ? (
+        <SpiritFields
+          idPrefix="corr"
+          draft={draft}
+          errors={errors}
+          showErrorsFor={(f) => touched.includes(f)}
+          receipt={receipt}
+          productionDate={lot.production_date}
+          onPick={setPicked}
+          onChange={(f, v) => {
+            setDraft((d) => ({ ...d, [f]: v }));
+            setTouched((t) => (t.includes(f) ? t : [...t, f]));
+          }}
+        />
+      ) : (
+        <RecordFields
+          idPrefix="corr"
+          ingredientId={li.ingredient_id}
+          draft={draft}
+          errors={errors}
+          showErrorsFor={(f) => touched.includes(f)}
+          onChange={(f, v) => {
+            setDraft((d) => ({ ...d, [f]: v }));
+            setTouched((t) => (t.includes(f) ? t : [...t, f]));
+          }}
+        />
+      )}
       <Field label="Justificativa da correção" required htmlFor="reason" error={touched.length && reason.trim().length < 10 ? 'Descreva o motivo (mínimo de 10 caracteres).' : undefined}>
         <textarea id="reason" className="textarea" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
       </Field>

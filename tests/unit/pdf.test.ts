@@ -3,7 +3,7 @@ import { buildLotPdf } from '../../src/lib/pdf';
 import { lot, lotIngredient } from '../fixtures/lot';
 
 describe('Ficha de rastreabilidade em PDF', () => {
-  it('gera ficha de uma página com nome padrão (cenário 34)', async () => {
+  it('gera ficha de uma página com nome padrão, inclusive registro histórico com dispensa (cenário 34)', async () => {
     const l = lot([lotIngredient('Farinha', 2), lotIngredient('Sal', 1), lotIngredient('Água', 1, { tracking_requirements_snapshot: { exempt: ['manufacturer', 'manufacturer_lot', 'expiration_date'] } })]);
     const { doc, fileName, pages } = await buildLotPdf(l, [], { now: new Date('2026-12-11T15:00:00Z') });
     expect(fileName).toBe('RASTREABILIDADE_LOTE_000125.pdf');
@@ -25,5 +25,19 @@ describe('Ficha de rastreabilidade em PDF', () => {
     expect(heads).toBeGreaterThanOrEqual(pages);
     expect(out).toContain(`Página ${pages} de ${pages}`);
     expect(out).toContain('corre');
+  });
+  it('V1.1: mostra lote interno, tonel, fornecedor e NF da aguardente', async () => {
+    const ag = lotIngredient('Aguardente', 0, { ingredient_kind: 'AGUARDENTE', unit: 'L' });
+    ag.rast_ingredient_records = [{
+      id: 'r', production_lot_ingredient_id: ag.id, product_name: 'Aguardente de cana', manufacturer_name: 'Alambique Teste', manufacturer_lot: null,
+      manufacturing_date: null, expiration_date: null, quantity: '12.5', unit: 'L', spirit_receipt_id: 'rec', internal_lot_snapshot: 'AG-000001',
+      supplier_name_snapshot: 'Distribuidora Teste', invoice_number_snapshot: '12345', barrel_id_snapshot: 'T-07', version: 1,
+      created_at: '2026-12-11T10:00:00Z', created_by: 'u1', updated_at: '2026-12-11T10:00:00Z',
+    }];
+    const { doc } = await buildLotPdf(lot([lotIngredient('Sal', 1), ag]), []);
+    const out = doc.output();
+    expect(out).toContain('AG-000001');
+    expect(out).toContain('tonel T-07');
+    expect(out).toContain('NF 12345');
   });
 });
