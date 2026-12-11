@@ -115,7 +115,7 @@ begin
   end if;
 
   begin
-    perform public.rast_finalize_lot(v_lot, 1, null, null, null);
+    perform public.rast_finalize_lot_v2(v_lot, 1, '{}'::jsonb);
     raise exception 'FALHOU: finalizou sem receita';
   exception when raise_exception then
     if sqlerrm like 'FALHOU%' then raise; end if;
@@ -239,7 +239,7 @@ begin
 
   select version into v_ver from public.rast_production_lots where id = v_lot;
   begin
-    perform public.rast_finalize_lot(v_lot, v_ver, null, null, null);
+    perform public.rast_finalize_lot_v2(v_lot, v_ver, '{}'::jsonb);
     raise exception 'FALHOU: finalizou incompleto';
   exception when raise_exception then
     if sqlerrm like 'FALHOU%' then raise; end if;
@@ -258,12 +258,12 @@ begin
 
   -- versão desatualizada impede finalizar
   begin
-    perform public.rast_finalize_lot(v_lot, v_ver, null, null, null);
+    perform public.rast_finalize_lot_v2(v_lot, v_ver, '{}'::jsonb);
     raise exception 'FALHOU: finalizou com versão antiga';
   exception when raise_exception then if sqlerrm like 'FALHOU%' then raise; end if; end;
   select version into v_ver from public.rast_production_lots where id = v_lot;
-  r := public.rast_finalize_lot(v_lot, v_ver, 1500, 'un', 'teste');
-  r2 := public.rast_finalize_lot(v_lot, v_ver, 1500, 'un', 'teste');
+  r := public.rast_finalize_lot_v2(v_lot, v_ver, jsonb_build_object('produced_quantity_kg', 1500, 'shelf_life_days', 30, 'notes', 'teste'));
+  r2 := public.rast_finalize_lot_v2(v_lot, v_ver, jsonb_build_object('produced_quantity_kg', 1500, 'shelf_life_days', 30, 'notes', 'teste'));
   if not (r2 ->> 'already')::boolean then raise exception 'FALHOU: finalização não idempotente'; end if;
   if (select status from public.rast_production_lots where id = v_lot) <> 'CONCLUIDO'
      or (select finalized_by from public.rast_production_lots where id = v_lot) <> v_lider1 then

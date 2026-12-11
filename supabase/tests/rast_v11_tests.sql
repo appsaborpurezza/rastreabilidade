@@ -210,7 +210,7 @@ begin
   perform set_config('request.jwt.claims', json_build_object('sub', v_lider1, 'role', 'authenticated')::text, true);
   select version into v_ver from public.rast_production_lots where id = v_lot;
   begin
-    perform public.rast_finalize_lot(v_lot, v_ver, null, null, null);
+    perform public.rast_finalize_lot_v2(v_lot, v_ver, '{}'::jsonb);
     raise exception 'FALHOU: finalizou com aguardente bloqueada';
   exception when raise_exception then
     if sqlerrm like 'FALHOU%' then raise; end if;
@@ -220,7 +220,7 @@ begin
   perform public.rast_set_spirit_release((v_rcp2 ->> 'id')::uuid, 'LIBERADO', 'Reanálise aprovada');
   perform set_config('request.jwt.claims', json_build_object('sub', v_lider1, 'role', 'authenticated')::text, true);
   select version into v_ver from public.rast_production_lots where id = v_lot;
-  r := public.rast_finalize_lot(v_lot, v_ver, 1500, 'un', null);
+  r := public.rast_finalize_lot_v2(v_lot, v_ver, jsonb_build_object('produced_quantity_kg', 1500, 'shelf_life_days', 30, 'notes', null));
   if r ->> 'status' <> 'CONCLUIDO' then raise exception 'FALHOU: finalização'; end if;
   ok := array_append(ok, 'B10 recebimento bloqueado depois do uso impede finalizar; liberado de novo, finaliza');
 
@@ -262,9 +262,11 @@ begin
   if v_tot <> 1 then raise exception 'FALHOU: paginação página 2 (%)', v_tot; end if;
   select count(*) into v_tot from public.rast_trace_search(p_spirit_receipt_id => (v_rcp1 ->> 'id')::uuid);
   if v_tot <> 1 then raise exception 'FALHOU: lotes do recebimento'; end if;
-  select count(*) into v_tot from public.rast_spirit_search(p_query => 'avila');
+  select count(*) into v_tot from public.rast_spirit_search(p_query => 'avila') s
+    where (s.receipt ->> 'id')::uuid in ((v_rcp1 ->> 'id')::uuid, (v_rcp2 ->> 'id')::uuid, (v_rcp3 ->> 'id')::uuid);
   if v_tot <> 1 then raise exception 'FALHOU: lista de recebimentos sem acento'; end if;
-  select count(*) into v_tot from public.rast_spirit_search(p_only_selectable => true);
+  select count(*) into v_tot from public.rast_spirit_search(p_only_selectable => true) s
+    where (s.receipt ->> 'id')::uuid in ((v_rcp1 ->> 'id')::uuid, (v_rcp2 ->> 'id')::uuid, (v_rcp3 ->> 'id')::uuid);
   if v_tot <> 1 then raise exception 'FALHOU: somente liberados selecionáveis (%)', v_tot; end if;
   ok := array_append(ok, 'B12 rastreabilidade por lote interno, fornecedor e nota fiscal, sem acento, paginada com total');
 
