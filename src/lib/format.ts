@@ -130,10 +130,10 @@ export function formatQuantity(q: string | number | null | undefined): string {
 }
 
 /** Soma por unidade: [{quantity:'75',unit:'kg'},{quantity:'25.5',unit:'kg'}] -> {kg:'100.5'} */
-export function sumByUnit(items: { quantity: string | number; unit: string }[]): Record<string, string> {
+export function sumByUnit(items: { quantity: string | number | null; unit: string | null }[]): Record<string, string> {
   const acc = new Map<string, bigint>();
   for (const it of items) {
-    if (parseQuantity(it.quantity) === null) continue;
+    if (it.quantity === null || it.unit === null || parseQuantity(it.quantity) === null) continue;
     acc.set(it.unit, (acc.get(it.unit) ?? 0n) + toMillis(it.quantity));
   }
   const out: Record<string, string> = {};

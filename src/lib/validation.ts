@@ -14,6 +14,8 @@ export interface RecordDraft {
   unit: string;
   /** Somente aguardente: lote interno do recebimento. */
   spirit_receipt_id: string;
+  /** Observações do registro (opcional; usado principalmente nas embalagens). */
+  notes?: string;
 }
 
 export type RecordField = keyof RecordDraft;
@@ -25,14 +27,16 @@ export interface RecordPayload {
   manufacturer_lot: string | null;
   manufacturing_date: string | null;
   expiration_date: string | null;
-  quantity: string;
-  unit: string;
+  /** Nulos somente em embalagens (sem quantidade falsa). */
+  quantity: string | null;
+  unit: string | null;
   spirit_receipt_id: string | null;
+  notes?: string | null;
 }
 
 export const NEAR_EXPIRY_DAYS = 7;
 
-export function emptyDraft(productName: string, unit: string): RecordDraft {
+export function emptyDraft(productName: string, unit: string | null): RecordDraft {
   return {
     product_name: productName,
     manufacturer_name: '',
@@ -40,8 +44,9 @@ export function emptyDraft(productName: string, unit: string): RecordDraft {
     manufacturing_date: '',
     expiration_date: '',
     quantity: '',
-    unit,
+    unit: unit ?? '',
     spirit_receipt_id: '',
+    notes: '',
   };
 }
 
@@ -52,9 +57,13 @@ export function validateDraft(
   d: RecordDraft,
   kind: IngredientKind | undefined,
   productionDate: string,
+  isPackaging = false,
 ): { errors: RecordErrors; payload: RecordPayload | null } {
+  if (isPackaging) return validatePackagingDraft(d, productionDate);
   const errors: RecordErrors = {};
   const spirit = kind === 'AGUARDENTE';
+  const notes = (d.notes ?? '').trim();
+  if (notes.length > 500) errors.notes = 'Observação com mais de 500 caracteres.';
 
   let mfg: string | null = null;
   let exp: string | null = null;
@@ -94,7 +103,7 @@ export function validateDraft(
       errors,
       payload: {
         product_name: '', manufacturer_name: null, manufacturer_lot: null, manufacturing_date: null, expiration_date: null,
-        quantity: q as string, unit: d.unit, spirit_receipt_id: d.spirit_receipt_id,
+        quantity: q as string, unit: d.unit, spirit_receipt_id: d.spirit_receipt_id, notes: notes || null,
       },
     };
   }
@@ -109,6 +118,46 @@ export function validateDraft(
       quantity: q as string,
       unit: d.unit,
       spirit_receipt_id: null,
+      notes: notes || null,
+    },
+  };
+}
+
+/** Embalagem em contato com o alimento: produto, fabricante e lote obrigatórios; fabricação opcional;
+ *  validade opcional (validada quando informada); sem quantidade nem unidade. */
+export function validatePackagingDraft(d: RecordDraft, productionDate: string): { errors: RecordErrors; payload: RecordPayload | null } {
+  const errors: RecordErrors = {};
+  if (!d.product_name.trim()) errors.product_name = 'Informe o produto.';
+  if (!d.manufacturer_name.trim()) errors.manufacturer_name = 'Informe o fabricante da embalagem.';
+  if (!d.manufacturer_lot.trim()) errors.manufacturer_lot = 'Informe o lote da embalagem.';
+  let mfg: string | null = null;
+  let exp: string | null = null;
+  if (d.manufacturing_date.trim()) {
+    mfg = parseDateBR(d.manufacturing_date);
+    if (!mfg) errors.manufacturing_date = 'Data inválida. Use DD/MM/AAAA.';
+    else if (mfg > productionDate) errors.manufacturing_date = 'A fabricação não pode ser depois da produção.';
+  }
+  if (d.expiration_date.trim()) {
+    exp = parseDateBR(d.expiration_date);
+    if (!exp) errors.expiration_date = 'Data inválida. Use DD/MM/AAAA.';
+    else if (mfg && exp < mfg) errors.expiration_date = 'A validade não pode ser antes da fabricação.';
+    else if (exp < productionDate) errors.expiration_date = 'Embalagem vencida. Não é permitido usar.';
+  }
+  const notes = (d.notes ?? '').trim();
+  if (notes.length > 500) errors.notes = 'Observação com mais de 500 caracteres.';
+  if (Object.keys(errors).length) return { errors, payload: null };
+  return {
+    errors,
+    payload: {
+      product_name: d.product_name.trim(),
+      manufacturer_name: d.manufacturer_name.trim(),
+      manufacturer_lot: d.manufacturer_lot.trim(),
+      manufacturing_date: mfg,
+      expiration_date: exp,
+      quantity: null,
+      unit: null,
+      spirit_receipt_id: null,
+      notes: notes || null,
     },
   };
 }

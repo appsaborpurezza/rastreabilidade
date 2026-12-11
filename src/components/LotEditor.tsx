@@ -11,20 +11,25 @@ import {
   Copy,
   History,
   Loader2,
+  Minus,
+  Package,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { finalizeLot, getLot, getSpiritReceiptsByIds, lastLotSources, listRecipes, setLotRecipe, type ReuseRecord } from '../lib/api';
+import { finalizeLot, getLot, getLotHead, getSpiritReceiptsByIds, lastLotSources, listRecipes, setBatchCount, setLotRecipe, type ReuseRecord } from '../lib/api';
 import { errorMessage } from '../lib/errors';
-import { formatDateTimeBR, formatQuantity, formatTotals, parseDateBR, parseQuantity, sumByUnit, UNITS } from '../lib/format';
+import { formatDateBR, formatDateTimeBR, formatQuantity, formatTotals, parseDateBR, parseQuantity, sumByUnit, todayISO } from '../lib/format';
+import { calcLot, expectedQuantity, expirationDate, indicators, toScaled } from '../lib/lotCalc';
+import { LabelPrintDialog } from './LabelPrintDialog';
 import type { Lot, LotIngredient, SpiritReceipt } from '../lib/types';
 import { findDuplicateIds, isNearExpiry } from '../lib/validation';
 import { useLotDrafts, type Entry, type ReuseSource } from '../lib/useLotDrafts';
 import { useAuth } from '../auth/AuthProvider';
-import { Alert, Field, Modal, StatusBadge, useOnline, useToast } from './ui';
+import { Alert, DateInput, Field, Modal, StatusBadge, useOnline, useToast } from './ui';
 import { RecordFields } from './RecordFields';
 import { SpiritFields } from './SpiritFields';
 
@@ -119,7 +124,9 @@ function IngredientCard({
   onRemove,
   receipts,
   onPickReceipt,
+  batchCount,
 }: {
+  batchCount: number;
   li: LotIngredient;
   entries: Entry[];
   expanded: boolean;
@@ -132,15 +139,28 @@ function IngredientCard({
   onPickReceipt: (r: SpiritReceipt) => void;
 }) {
   const isSpirit = li.ingredient_kind === 'AGUARDENTE';
+  const isPack = !!li.is_packaging;
   const saved = entries.filter((e) => e.status === 'saved');
   const complete = saved.length > 0;
   const filledEntries = entries.filter((e) => e.status !== 'new');
   const totals = sumByUnit(
     entries.map((e) => ({ quantity: parseQuantity(e.draft.quantity) ?? '', unit: e.draft.unit })).filter((x) => x.quantity),
   );
-  const ref = li.reference_quantity !== null && li.reference_quantity !== undefined ? String(li.reference_quantity) : null;
-  const refDiff = ref && totals[li.unit] !== undefined && parseQuantity(totals[li.unit]) !== parseQuantity(ref);
-  const otherUnits = Object.keys(totals).some((u) => u !== li.unit);
+  const ref = !isPack && li.reference_quantity !== null && li.reference_quantity !== undefined ? String(li.reference_quantity) : null;
+  // Previsto = referência × massadas, na unidade da receita (sem conversão).
+  const expected = ref ? expectedQuantity(ref, batchCount) : null;
+  const unit = li.unit ?? '';
+  const registered = totals[unit];
+  const diff = expected && registered !== undefined ? (toScaled(registered)! - toScaled(expected)!) : null;
+  const refDiff = !!expected && registered !== undefined && parseQuantity(registered) !== parseQuantity(expected);
+  const otherUnits = !isPack && Object.keys(totals).some((u) => u !== unit);
+  const fillPct = expected && registered !== undefined && Number(expected) > 0 ? Math.round((Number(registered) / Number(expected)) * 100) : null;
+  const signed = (v: bigint) => {
+    const abs = v < 0n ? -v : v;
+    const int = abs / 10n ** 10n;
+    const dec = ((abs % 10n ** 10n) / 10n ** 7n).toString().padStart(3, '0').replace(/0+$/, '');
+    return `${v < 0n ? '−' : '+'}${formatQuantity(int.toString() + (dec ? `.${dec}` : ''))}`;
+  };
   const dupIds = findDuplicateIds(
     entries.map((e) => ({
       id: e.id,
@@ -162,10 +182,21 @@ function IngredientCard({
           <span className="ing-name">{li.ingredient_name_snapshot}</span>
           {!li.required && <span className="badge badge-info" style={{ marginLeft: 8 }}>Opcional</span>}
           {isSpirit && <span className="badge badge-info" style={{ marginLeft: 8 }}>Lote interno AG</span>}
+          {isPack && <span className="badge pack-badge" style={{ marginLeft: 8 }}>Embalagem</span>}
           <span className="ing-sub" style={{ display: 'block' }}>
-            {ref ? `Referência: ${formatQuantity(ref)} ${li.unit}` : `Unidade: ${li.unit}`} · {saved.length} registro(s) salvo(s)
-            {filledEntries.length > 0 && ` · Total: ${formatTotals(totals)}`}
+            {isPack
+              ? 'Fabricante e lote obrigatórios · sem quantidade'
+              : expected
+                ? `Previsto: ${formatQuantity(expected)} ${unit}${batchCount > 1 ? ` (${formatQuantity(ref)} ${unit} × ${batchCount} massadas)` : ''}`
+                : `Unidade: ${unit}`}{' '}
+            · {saved.length} registro(s) salvo(s)
+            {!isPack && filledEntries.length > 0 && ` · Registrado: ${formatTotals(totals)}`}
           </span>
+          {fillPct !== null && (
+            <span className={`fill-bar${fillPct > 100 ? ' over' : ''}`} style={{ display: 'block', marginTop: 6, maxWidth: 260 }} aria-label={`${fillPct}% do previsto`}>
+              <span style={{ width: `${Math.min(100, fillPct)}%` }} />
+            </span>
+          )}
         </span>
         {!complete && li.required && <span className="badge badge-open">Pendente</span>}
         {expanded ? <ChevronUp size={22} /> : <ChevronDown size={22} />}
@@ -192,7 +223,11 @@ function IngredientCard({
                 </div>
                 {e.reusedFrom && (
                   <div style={{ marginBottom: 8 }}>
-                    <Alert kind="warn">Dados trazidos do lote {e.reusedFrom}. Confira na embalagem e informe a quantidade usada neste lote.</Alert>
+                    <Alert kind="warn">
+                      {isPack
+                        ? `Dados trazidos do lote ${e.reusedFrom}. Confira o fabricante e o lote na embalagem em uso.`
+                        : `Dados trazidos do lote ${e.reusedFrom}. Confira na embalagem e informe a quantidade usada neste lote.`}
+                    </Alert>
                   </div>
                 )}
                 {isSpirit ? (
@@ -214,6 +249,7 @@ function IngredientCard({
                     errors={e.errors}
                     showErrorsFor={(f) => show(f)}
                     onChange={(f, v) => drafts.change(e.id, f, v)}
+                    packaging={isPack}
                   />
                 )}
                 {e.serverError && (
@@ -243,20 +279,21 @@ function IngredientCard({
           })}
           <div className="ing-total">
             <button type="button" className="btn" onClick={() => drafts.add(li)}>
-              <Plus size={18} /> {entries.length ? 'Adicionar outro lote deste ingrediente' : 'Adicionar registro'}
+              <Plus size={18} /> {entries.length ? (isPack ? 'Adicionar outro lote desta embalagem' : 'Adicionar outro lote deste ingrediente') : 'Adicionar registro'}
             </button>
-            {filledEntries.length > 0 && (
+            {!isPack && filledEntries.length > 0 && (
               <span>
-                Total registrado: <strong>{formatTotals(totals)}</strong>
-                {ref && <span className="muted"> · referência {formatQuantity(ref)} {li.unit}</span>}
+                Registrado: <strong>{formatTotals(totals)}</strong>
+                {expected && <span className="muted"> · previsto {formatQuantity(expected)} {unit}</span>}
+                {diff !== null && diff !== 0n && <span className="muted"> · diferença {signed(diff)} {unit}</span>}
               </span>
             )}
           </div>
           {(refDiff || otherUnits) && filledEntries.length > 0 && (
             <Alert kind="warn">
               {otherUnits
-                ? `Há registros em unidade diferente de ${li.unit}. As somas são mostradas separadas por unidade.`
-                : `O total registrado é diferente da quantidade de referência (${formatQuantity(ref)} ${li.unit}). Confira se está correto.`}
+                ? `Há registros em unidade diferente de ${unit}. As somas são mostradas separadas por unidade.`
+                : `O total registrado é diferente do previsto para ${batchCount} massada(s) (${formatQuantity(expected)} ${unit}). Confira se está correto. Não é obrigatório ser igual.`}
             </Alert>
           )}
         </div>
@@ -266,31 +303,187 @@ function IngredientCard({
 }
 
 // ---------------------------------------------------------------------------
+// Massadas, previsões e etiqueta
+// ---------------------------------------------------------------------------
+const kg = (v: string | null | undefined) => (v === null || v === undefined ? '—' : `${formatQuantity(v)} kg`);
+
+function CalcSummary({ lot }: { lot: Lot }) {
+  const lis = lot.rast_production_lot_ingredients ?? [];
+  const batches = lot.batch_count ?? 1;
+  const c = calcLot(
+    lis.map((li) => ({ ...li, name: li.ingredient_name_snapshot })),
+    batches,
+    lot.yield_kg_per_batch_snapshot,
+  );
+  return (
+    <div className="stack-sm">
+      <div className="calc-grid">
+        <div className="calc-item"><span className="k">Massadas</span><span className="v">{batches}</span></div>
+        <div className={`calc-item${c.complete ? '' : ' warn'}`}>
+          <span className="k">Peso teórico da formulação</span>
+          <span className="v">{c.complete ? kg(c.theoreticalWeightKg) : 'Incompleto'}</span>
+        </div>
+        <div className="calc-item">
+          <span className="k">Produção prevista</span>
+          <span className="v">{c.plannedProductionKg ? kg(c.plannedProductionKg) : 'Rendimento não cadastrado'}</span>
+        </div>
+      </div>
+      {!c.complete && c.missingConversion.length > 0 && (
+        <span className="small muted">
+          Peso teórico incompleto: falta densidade ou peso unitário validado para {c.missingConversion.join(', ')}. Soma parcial dos demais: {kg(c.partialWeightKg)} (não é o total).
+        </span>
+      )}
+      <span className="small muted">
+        Peso teórico = soma dos ingredientes da massa convertidos para kg (embalagens fora). Produção prevista = rendimento por massada ×
+        massadas. Produção realizada é informada na finalização.
+      </span>
+    </div>
+  );
+}
+
+function BatchPanel({ lot, reload, onPrint, canEdit }: { lot: Lot; reload: () => void; onPrint: () => void; canEdit: boolean }) {
+  const toast = useToast();
+  const current = lot.batch_count ?? 1;
+  const [value, setValue] = useState(String(current));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [warn, setWarn] = useState<string | null>(null);
+  const [lastSeen, setLastSeen] = useState(current);
+  if (lastSeen !== current) {
+    setLastSeen(current);
+    setValue(String(current));
+  }
+  const n = Number(value);
+  const valid = /^\d+$/.test(value) && n >= 1 && n <= 999;
+  const changed = valid && n !== current;
+
+  const apply = async (next: number) => {
+    setBusy(true);
+    setError(null);
+    setWarn(null);
+    try {
+      const head = await getLotHead(lot.id);
+      if (head.batch_count !== current) {
+        setError(`As massadas deste lote foram alteradas em outra tela para ${head.batch_count}. Recarregando.`);
+        reload();
+        return;
+      }
+      const r = await setBatchCount(lot.id, head.version, next);
+      if (r.labels_printed) {
+        setWarn(`Etiquetas deste lote já foram impressas com ${current} massada(s). Se necessário, reimprima as etiquetas com ${next} massada(s).`);
+      }
+      toast(`Massadas alteradas de ${current} para ${next}. Os registros feitos foram mantidos.`);
+      reload();
+    } catch (e) {
+      setError(errorMessage(e));
+      setValue(String(current));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card stack" aria-label="Massadas">
+      <div className="batch-panel">
+        <div className="field">
+          <label htmlFor="batches" style={{ fontWeight: 700 }}>Quantidade de massadas</label>
+          <div className="stepper">
+            <button type="button" className="btn btn-icon" aria-label="Diminuir massadas" disabled={!canEdit || busy || current <= 1} onClick={() => apply(current - 1)}>
+              <Minus size={22} />
+            </button>
+            <input
+              id="batches"
+              className="input"
+              inputMode="numeric"
+              value={value}
+              disabled={!canEdit || busy}
+              aria-invalid={!valid || undefined}
+              onChange={(e) => setValue(e.target.value.replace(/\D/g, '').slice(0, 3))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && changed) apply(n);
+              }}
+            />
+            <button type="button" className="btn btn-icon" aria-label="Aumentar massadas" disabled={!canEdit || busy || current >= 999} onClick={() => apply(current + 1)}>
+              <Plus size={22} />
+            </button>
+            {changed && (
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => apply(n)}>
+                Aplicar
+              </button>
+            )}
+          </div>
+          {!valid && <span className="field-error">Informe um número inteiro de 1 a 999.</span>}
+          <span className="muted small">Um lote pode ter uma ou mais massadas da mesma receita. As quantidades previstas são multiplicadas; as embalagens não.</span>
+        </div>
+        <CalcSummary lot={lot} />
+      </div>
+      {error && <Alert kind="error">{error}</Alert>}
+      {warn && <Alert kind="warn">{warn}</Alert>}
+      <div className="row">
+        <button type="button" className="btn btn-lg btn-wrap" onClick={onPrint} disabled={!lot.recipe_id}>
+          <Printer size={20} /> Imprimir etiqueta de massa em processo
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Resumo e finalização
 // ---------------------------------------------------------------------------
 function FinalizeDialog({ lotId, onClose, onDone }: { lotId: string; onClose: () => void; onDone: () => void }) {
   const server = useQuery({ queryKey: ['lot-final-check', lotId], queryFn: () => getLot(lotId), staleTime: 0, gcTime: 0 });
+  const lot = server.data;
   const [qty, setQty] = useState('');
-  const [unit, setUnit] = useState('');
+  const [days, setDays] = useState<string | null>(null);
+  const [daysConfirmed, setDaysConfirmed] = useState(false);
+  const [reason, setReason] = useState('');
+  const [mfg, setMfg] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dupOk, setDupOk] = useState(false);
 
-  const lot = server.data;
   const lis = lot?.rast_production_lot_ingredients ?? [];
+  const mass = lis.filter((li) => !li.is_packaging);
+  const packs = lis.filter((li) => li.is_packaging);
   const pending = lis.filter((li) => li.required && li.rast_ingredient_records.length === 0);
   const dupIngredients = lis.filter((li) => findDuplicateIds(li.rast_ingredient_records).size > 0);
+  const batches = lot?.batch_count ?? 1;
+  const c = lot ? calcLot(lis.map((li) => ({ ...li, name: li.ingredient_name_snapshot })), batches, lot.yield_kg_per_batch_snapshot) : null;
+
+  const defDays = lot?.shelf_life_days_default_snapshot ?? null;
+  const daysText = days ?? (defDays ? String(defDays) : '');
+  const daysN = /^\d+$/.test(daysText) ? Number(daysText) : NaN;
+  const daysValid = Number.isInteger(daysN) && daysN >= 1 && daysN <= 3650;
+  const diverges = defDays !== null && daysValid && daysN !== defDays;
+  const mfgText = mfg ?? (lot ? formatDateBR(lot.production_date) : '');
+  const mfgISO = parseDateBR(mfgText);
+  const today = todayISO();
+  const mfgError = !mfgISO ? 'Data inválida. Use DD/MM/AAAA.' : lot && mfgISO < lot.production_date ? 'Não pode ser antes do início do lote.' : mfgISO > today ? 'Não pode ser no futuro.' : null;
+  const exp = daysValid && mfgISO ? expirationDate(mfgISO, daysN) : null;
   const qtyParsed = qty.trim() ? parseQuantity(qty) : null;
-  const qtyInvalid = qty.trim() !== '' && (qtyParsed === null || Number(qtyParsed) <= 0);
-  const unitMissing = (qty.trim() !== '') !== (unit !== '');
+  const qtyError = !qty.trim() ? 'Informe a quantidade total fabricada.' : qtyParsed === null || !(Number(qtyParsed) > 0) ? 'Quantidade inválida.' : (qtyParsed.split('.')[1]?.length ?? 0) > 3 ? 'Use no máximo 3 casas decimais.' : null;
+  const ind = indicators(qtyError ? null : qtyParsed, c?.plannedProductionKg ?? null, batches);
+  const reasonError = diverges && reason.trim().length < 10 ? 'Informe a justificativa ou a autorização (mínimo de 10 caracteres).' : null;
+  const needsConfirm = defDays !== null && !diverges;
+  const ready =
+    !!lot && !busy && pending.length === 0 && !qtyError && daysValid && !mfgError && !reasonError &&
+    (!needsConfirm || daysConfirmed) && (dupIngredients.length === 0 || dupOk);
 
   const submit = async () => {
-    if (!lot) return;
+    if (!lot || !ready || !mfgISO) return;
     setBusy(true);
     setError(null);
     try {
-      await finalizeLot(lot.id, lot.version, qtyParsed, unit || null, notes.trim() || null);
+      await finalizeLot(lot.id, lot.version, {
+        produced_quantity_kg: qtyParsed!,
+        shelf_life_days: String(daysN),
+        manufacturing_date: mfgISO,
+        batch_count: batches,
+        shelf_life_reason: diverges ? reason.trim() : null,
+        notes: notes.trim() || null,
+      });
       onDone();
     } catch (e) {
       setError(errorMessage(e));
@@ -298,6 +491,16 @@ function FinalizeDialog({ lotId, onClose, onDone }: { lotId: string; onClose: ()
       server.refetch();
     }
   };
+
+  const recordLine = (r: Lot['rast_production_lot_ingredients'] extends (infer L)[] | undefined ? (L extends { rast_ingredient_records: (infer R)[] } ? R : never) : never, pack: boolean) => (
+    <div key={r.id}>
+      {r.internal_lot_snapshot && <strong>{r.internal_lot_snapshot} · Tonel {r.barrel_id_snapshot} · </strong>}
+      {r.product_name} · {r.manufacturer_name ?? 'Não informado'} · lote {r.manufacturer_lot ?? 'Não informado'} · validade{' '}
+      {r.expiration_date ? formatDateBR(r.expiration_date) : pack ? 'não informada' : 'Não informada'}
+      {!pack && ` · ${formatQuantity(r.quantity)} ${r.unit}`}
+      {r.notes && <span className="muted"> · {r.notes}</span>}
+    </div>
+  );
 
   return (
     <Modal
@@ -307,12 +510,7 @@ function FinalizeDialog({ lotId, onClose, onDone }: { lotId: string; onClose: ()
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>Voltar ao preenchimento</button>
-          <button
-            type="button"
-            className="btn btn-success btn-lg"
-            disabled={!lot || busy || pending.length > 0 || qtyInvalid || unitMissing || (dupIngredients.length > 0 && !dupOk)}
-            onClick={submit}
-          >
+          <button type="button" className="btn btn-success btn-lg" disabled={!ready} onClick={submit}>
             <CheckCircle2 size={20} /> {busy ? 'Finalizando…' : 'Confirmar e finalizar'}
           </button>
         </>
@@ -320,62 +518,112 @@ function FinalizeDialog({ lotId, onClose, onDone }: { lotId: string; onClose: ()
     >
       {server.isLoading && <p className="muted">Conferindo os registros no servidor…</p>}
       {server.error && <Alert kind="error">{errorMessage(server.error)}</Alert>}
-      {lot && (
+      {lot && c && (
         <>
           <p>
-            Lote <span className="lot-no">{lot.lot_number}</span> · {lot.recipe_name_snapshot} · iniciado em {formatDateTimeBR(lot.created_at)} por {lot.created_by_name}
+            Lote <span className="lot-no">{lot.lot_number}</span> · {lot.recipe_name_snapshot} · {batches} massada(s) · iniciado em {formatDateTimeBR(lot.created_at)} por {lot.created_by_name}
           </p>
           {pending.length > 0 && (
-            <Alert kind="error">Faltam registros dos ingredientes obrigatórios: <strong>{pending.map((p) => p.ingredient_name_snapshot).join(', ')}</strong>.</Alert>
+            <Alert kind="error">Faltam registros dos itens obrigatórios: <strong>{pending.map((p) => p.ingredient_name_snapshot).join(', ')}</strong>.</Alert>
           )}
           <div className="table-wrap">
             <table className="table">
               <thead>
-                <tr><th>Ingrediente</th><th>Registros (fabricante · lote · validade)</th><th className="num">Total</th></tr>
+                <tr><th>Ingrediente da massa</th><th>Registros (fabricante · lote · validade · quantidade)</th><th className="num">Previsto</th><th className="num">Registrado</th></tr>
               </thead>
               <tbody>
-                {lis.map((li) => (
-                  <tr key={li.id}>
-                    <td><strong>{li.ingredient_name_snapshot}</strong>{!li.required && <span className="muted small"> (opcional)</span>}</td>
-                    <td className="small">
-                      {li.rast_ingredient_records.length === 0
-                        ? <span className="muted">—</span>
-                        : li.rast_ingredient_records.map((r) => (
-                            <div key={r.id}>
-                              {r.internal_lot_snapshot && <strong>{r.internal_lot_snapshot} · Tonel {r.barrel_id_snapshot} · </strong>}
-                              {r.product_name} · {r.manufacturer_name ?? 'Não informado'} · {r.manufacturer_lot ?? 'Não informado'} · {r.expiration_date ? r.expiration_date.split('-').reverse().join('/') : 'Não informada'} · {formatQuantity(r.quantity)} {r.unit}
-                            </div>
-                          ))}
-                    </td>
-                    <td className="num nowrap">{formatTotals(sumByUnit(li.rast_ingredient_records))}</td>
-                  </tr>
-                ))}
+                {mass.map((li) => {
+                  const exp1 = expectedQuantity(li.reference_quantity, batches);
+                  return (
+                    <tr key={li.id}>
+                      <td><strong>{li.ingredient_name_snapshot}</strong>{!li.required && <span className="muted small"> (opcional)</span>}</td>
+                      <td className="small">{li.rast_ingredient_records.length === 0 ? <span className="muted">—</span> : li.rast_ingredient_records.map((r) => recordLine(r, false))}</td>
+                      <td className="num nowrap">{exp1 ? `${formatQuantity(exp1)} ${li.unit}` : '—'}</td>
+                      <td className="num nowrap">{formatTotals(sumByUnit(li.rast_ingredient_records))}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+          {packs.length > 0 && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>Embalagem em contato com o alimento</th><th>Registros (fabricante · lote · validade)</th></tr></thead>
+                <tbody>
+                  {packs.map((li) => (
+                    <tr key={li.id}>
+                      <td><strong>{li.ingredient_name_snapshot}</strong>{!li.required && <span className="muted small"> (opcional)</span>}</td>
+                      <td className="small">{li.rast_ingredient_records.length === 0 ? <span className="muted">—</span> : li.rast_ingredient_records.map((r) => recordLine(r, true))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {dupIngredients.length > 0 && (
             <label className="check">
               <input type="checkbox" checked={dupOk} onChange={(e) => setDupOk(e.target.checked)} />
               Conferi os registros repetidos em {dupIngredients.map((d) => d.ingredient_name_snapshot).join(', ')} e estão corretos.
             </label>
           )}
-          <div>
-            <h3 style={{ marginBottom: 8 }}>Informações opcionais</h3>
-            <div className="grid grid-3">
-              <Field label="Quantidade produzida" htmlFor="pq" error={qtyInvalid ? 'Quantidade inválida.' : undefined}>
-                <input id="pq" className="input" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value.replace(/[^\d.,]/g, ''))} />
-              </Field>
-              <Field label="Unidade" htmlFor="pu" error={unitMissing ? 'Informe quantidade e unidade juntas.' : undefined}>
-                <select id="pu" className="select" value={unit} onChange={(e) => setUnit(e.target.value)}>
-                  <option value="">—</option>
-                  {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
-                </select>
-              </Field>
-              <Field label="Observações" htmlFor="pn">
-                <input id="pn" className="input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
-              </Field>
-            </div>
+
+          <h3 style={{ margin: '4px 0 0' }}>Produção e validade</h3>
+          <div className="calc-grid">
+            <div className="calc-item"><span className="k">Massadas</span><span className="v">{batches}</span></div>
+            <div className="calc-item"><span className="k">Produção prevista</span><span className="v">{c.plannedProductionKg ? kg(c.plannedProductionKg) : 'Sem rendimento cadastrado'}</span></div>
+            <div className={`calc-item${c.complete ? '' : ' warn'}`}><span className="k">Peso teórico</span><span className="v">{c.complete ? kg(c.theoreticalWeightKg) : 'Incompleto'}</span></div>
           </div>
+          <div className="grid grid-3">
+            <Field label="Quantidade total fabricada (kg) *" htmlFor="pq" error={qty ? qtyError ?? undefined : undefined}>
+              <input id="pq" className="input" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value.replace(/[^\d.,]/g, ''))} />
+            </Field>
+            <Field label="Data de fabricação *" htmlFor="pmfg" error={mfgError ?? undefined}>
+              <DateInput id="pmfg" value={mfgText} onChange={setMfg} invalid={!!mfgError} />
+            </Field>
+            <Field
+              label="Prazo de validade (dias) *"
+              htmlFor="pdays"
+              error={daysText && !daysValid ? 'Informe de 1 a 3650 dias.' : undefined}
+              hint={defDays ? `Padrão da receita: ${defDays} dias` : 'A receita não tem prazo padrão: informe o prazo.'}
+            >
+              <input
+                id="pdays"
+                className="input"
+                inputMode="numeric"
+                value={daysText}
+                onChange={(e) => {
+                  setDays(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setDaysConfirmed(false);
+                }}
+              />
+            </Field>
+          </div>
+          {needsConfirm && daysValid && (
+            <label className="check">
+              <input type="checkbox" checked={daysConfirmed} onChange={(e) => setDaysConfirmed(e.target.checked)} />
+              Confirmo o prazo de validade de {daysN} dias para este lote.
+            </label>
+          )}
+          {diverges && (
+            <Field label={`Justificativa ou autorização (prazo diferente do padrão de ${defDays} dias) *`} htmlFor="preason" error={reason ? reasonError ?? undefined : undefined}>
+              <input id="preason" className="input" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+            </Field>
+          )}
+          <div className="calc-grid">
+            <div className="calc-item"><span className="k">Validade calculada</span><span className="v">{exp ? formatDateBR(exp) : '—'}</span></div>
+            {ind.yieldPerBatchKg && <div className="calc-item"><span className="k">Rendimento por massada</span><span className="v">{kg(ind.yieldPerBatchKg)}</span></div>}
+            {ind.differenceKg && (
+              <div className="calc-item"><span className="k">Diferença (realizado − previsto)</span><span className="v">{Number(ind.differenceKg) > 0 ? '+' : ''}{kg(ind.differenceKg)}</span></div>
+            )}
+            {ind.percentOfPlanned && <div className="calc-item"><span className="k">Realizado / previsto</span><span className="v">{formatQuantity(ind.percentOfPlanned)}%</span></div>}
+          </div>
+          <span className="small muted">
+            Validade = data de fabricação + prazo em dias corridos (calculada e gravada pelo servidor). A diferença entre previsto e realizado é informativa e não representa perda.
+          </span>
+          <Field label="Observações" htmlFor="pn">
+            <input id="pn" className="input" maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          </Field>
           <Alert kind="info">Depois de finalizado, o lote não pode mais ser editado pelo líder. Correções só pelo Administrador, com justificativa.</Alert>
           {error && <Alert kind="error">{error}</Alert>}
         </>
@@ -423,8 +671,9 @@ function ReuseDialog({
           manufacturer_lot: r.internal_lot ? '' : r.manufacturer_lot ?? '',
           manufacturing_date: r.internal_lot || !r.manufacturing_date ? '' : r.manufacturing_date.split('-').reverse().join('/'),
           expiration_date: r.internal_lot || !r.expiration_date ? '' : r.expiration_date.split('-').reverse().join('/'),
-          unit: r.unit,
+          unit: r.unit ?? '',
           spirit_receipt_id: r.spirit_receipt_id ?? '',
+          notes: r.notes ?? '',
         })),
       }))
       .filter((s) => s.drafts.length > 0);
@@ -468,7 +717,7 @@ function ReuseDialog({
                     onChange={(e) => setSel({ ...selected, [it.lot_ingredient_id]: e.target.checked })}
                   />
                   <span className="stack-sm" style={{ gap: 2 }}>
-                    <strong>{it.ingredient_name}</strong>
+                    <strong>{it.ingredient_name}{it.is_packaging && <span className="badge pack-badge" style={{ marginLeft: 8 }}>Embalagem</span>}</strong>
                     {filledLis.has(it.lot_ingredient_id) && <span className="small muted">Já tem registros neste lote: os dados serão acrescentados.</span>}
                     {ok.map((r, i) => <span key={`o${i}`} className="small">{reuseLine(r)}</span>)}
                     {blocked.map((r, i) => (
@@ -506,6 +755,11 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
   const [changeRecipe, setChangeRecipe] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [printing, setPrinting] = useState(false);
+  const { profile } = useAuth();
+  const canEdit = lot.status === 'EM_ABERTO' && (profile?.role === 'ADMIN' || lot.created_by === session?.user.id);
+  const massLis = lis.filter((li) => !li.is_packaging);
+  const packLis = lis.filter((li) => li.is_packaging);
 
   const byLi = useMemo(() => {
     const m = new Map<string, Entry[]>();
@@ -583,7 +837,7 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
           </div>
           {lis.length > 0 && (
             <div className="stack-sm" style={{ minWidth: 200, flex: '0 1 280px' }}>
-              <span className="small"><strong>{filled} de {required.length}</strong> ingredientes obrigatórios preenchidos</span>
+              <span className="small"><strong>{filled} de {required.length}</strong> itens obrigatórios preenchidos</span>
               <div className="progress" aria-hidden><span style={{ width: `${pct}%` }} /></div>
             </div>
           )}
@@ -628,9 +882,12 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
                 )}
               </div>
             </div>
-            {lis.map((li) => (
+            <BatchPanel lot={lot} reload={reload} onPrint={() => setPrinting(true)} canEdit={canEdit} />
+            <h2 className="section-title">Ingredientes da massa</h2>
+            {massLis.map((li) => (
               <IngredientCard
                 key={li.id}
+                batchCount={lot.batch_count ?? 1}
                 li={li}
                 entries={byLi.get(li.id) ?? []}
                 expanded={!collapsed[li.id]}
@@ -643,6 +900,30 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
                 onPickReceipt={pickReceipt}
               />
             ))}
+            {packLis.length > 0 && (
+              <>
+                <h2 className="section-title"><Package size={16} /> Embalagens em contato com o alimento</h2>
+                <p className="muted small" style={{ margin: 0 }}>
+                  Registre produto, fabricante e lote de cada embalagem usada (sem quantidade). Pode haver mais de um lote ou fabricante.
+                </p>
+                {packLis.map((li) => (
+                  <IngredientCard
+                    key={li.id}
+                    batchCount={lot.batch_count ?? 1}
+                    li={li}
+                    entries={byLi.get(li.id) ?? []}
+                    expanded={!collapsed[li.id]}
+                    toggle={() => setCollapsed((c) => ({ ...c, [li.id]: !c[li.id] }))}
+                    drafts={drafts}
+                    productionDate={lot.production_date}
+                    showAllErrors={showAllErrors}
+                    onRemove={(id) => setConfirmRemove(id)}
+                    receipts={receipts}
+                    onPickReceipt={pickReceipt}
+                  />
+                ))}
+              </>
+            )}
           </>
         )}
         <p className="muted small">
@@ -681,6 +962,7 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
           }}
         />
       )}
+      {printing && <LabelPrintDialog lot={lot} onClose={() => setPrinting(false)} />}
       {reuseOpen && (
         <ReuseDialog
           lot={lot}
@@ -690,7 +972,7 @@ export function LotEditor({ lot, reload }: { lot: Lot; reload: () => void }) {
             drafts.applyReuse(sources, from);
             setShowAllErrors(true);
             setReuseOpen(false);
-            toast('Dados carregados. Confira cada registro e informe a quantidade usada.');
+            toast('Dados carregados. Confira cada registro e informe a quantidade usada dos ingredientes.');
           }}
         />
       )}

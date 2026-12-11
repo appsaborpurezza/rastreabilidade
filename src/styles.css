@@ -325,3 +325,31 @@ table.table { width: 100%; border-collapse: collapse; font-size: 0.925rem; }
 .reuse-item:has(input:checked) { border-color: var(--blue-2); background: var(--blue-soft); }
 .reuse-item input { width: 22px; height: 22px; margin-top: 2px; flex: none; }
 .reuse-item.disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* ---------- V1.2: massadas, embalagens e etiquetas ---------- */
+.stepper { display: flex; align-items: center; gap: 8px; }
+.stepper .input { width: 88px; text-align: center; font-size: 1.25rem; font-weight: 700; }
+.stepper .btn-icon { width: 52px; height: 52px; }
+.batch-panel { display: grid; gap: 16px; grid-template-columns: minmax(220px, 340px) 1fr; align-items: start; }
+@media (max-width: 900px) { .batch-panel { grid-template-columns: 1fr; } }
+.calc-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.calc-item { border: 1px solid var(--line, #e2e8f0); border-radius: 10px; padding: 10px 12px; background: var(--card, #fff); }
+.calc-item .k { display: block; font-size: .8rem; color: var(--muted); }
+.calc-item .v { display: block; font-size: 1.15rem; font-weight: 700; }
+.calc-item.warn { border-color: var(--orange, #d97706); }
+.section-title { margin: 8px 0 0; font-size: .9rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.fill-bar { height: 6px; border-radius: 4px; background: var(--line, #e2e8f0); overflow: hidden; }
+.fill-bar > span { display: block; height: 100%; background: var(--green, #16a34a); }
+.fill-bar.over > span { background: var(--orange, #d97706); }
+.label-dialog { display: grid; gap: 20px; grid-template-columns: auto 1fr; align-items: start; }
+@media (max-width: 760px) { .label-dialog { grid-template-columns: 1fr; } }
+.lp-box { position: relative; overflow: hidden; }
+.lp-wrap { transform-origin: top left; width: max-content; }
+.lp-label { position: relative; background: #fff; color: #000; overflow: hidden; outline: 1px dashed #94a3b8; }
+.lp-label span { position: absolute; white-space: pre; font-family: Arial, Helvetica, sans-serif; color: #000; line-height: 1; }
+.lp-label .rule { position: absolute; border-top: 0.25mm solid #000; height: 0; }
+.lp-label .frame { position: absolute; inset: 0; border: 0.25mm solid #000; }
+.batch-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.batch-chip { border: 1px solid var(--line, #e2e8f0); border-radius: 8px; padding: 6px 10px; }
+.pack-badge { background: #eef2ff; color: #3730a3; }
+.btn.btn-wrap { white-space: normal; text-align: left; max-width: 100%; height: auto; }

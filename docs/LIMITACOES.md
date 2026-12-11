@@ -1,4 +1,4 @@
-# Limitações conhecidas (V1.1)
+# Limitações conhecidas (V1.2)
 
 1. **Concorrência real entre dois líderes** foi garantida por desenho (trava de linha + `UNIQUE` + `request_id`) e testada em sequência. Não foi possível disparar duas transações exatamente ao mesmo tempo a partir do ambiente de desenvolvimento.
 2. **Testes de tela** usam uma API simulada para não gravar dados fictícios no banco. A lógica do banco é testada à parte pelo script SQL, que desfaz tudo ao final.
@@ -12,3 +12,15 @@
 10. **Rascunhos não enviados** ficam presos ao usuário que os digitou. Se outra pessoa entrar no mesmo aparelho antes do envio, os dados do primeiro usuário só são enviados quando ele entrar de novo nesse aparelho.
 11. **Aguardente sem estoque:** o sistema não calcula saldo do tonel nem consumo acumulado (fora do escopo por decisão da empresa).
 12. **Registros antigos** de ingredientes com dispensa (anteriores à V1.1) continuam exibindo "Não aplicável"; novos registros não aceitam dispensa.
+
+## V1.2
+
+13. **Impressão física não testada:** o modelo da impressora térmica não foi informado e o desenvolvimento não tem impressora. A etiqueta foi validada na prévia, no PDF e nos testes; o alinhamento real precisa ser ajustado na tela **Impressão de etiquetas** de cada computador.
+14. **Sem impressão silenciosa:** a impressão abre a janela do navegador. O QZ Tray não foi ativado (exige programa local e certificado com chave privada guardada em serviço próprio, nunca no aplicativo). Comandos ZPL/TSPL/EPL só depois de definir o modelo.
+15. **O aplicativo não confirma a impressão física:** registra o pedido (lote, usuário, data e hora, quantidade, modo e método) antes de abrir a janela de impressão. Se a pessoa cancelar a janela, o pedido continua registrado.
+16. **Validade em dias corridos:** calculada como data de fabricação + prazo, no fuso de Brasília. A empresa deve confirmar que essa é a regra desejada (e não meses ou último dia do mês).
+17. **Peso teórico depende de fatores cadastrados:** L e mL só convertem com densidade validada; unidades só com peso unitário validado. Sem o fator, o peso aparece como incompleto. Os fatores precisam ser cadastrados pelo Administrador com base em dados confiáveis.
+18. **Rendimento e prazo das receitas** começam vazios (não foi presumido nenhum valor, como 135 kg). Precisam ser cadastrados pelo Administrador.
+19. **Lotes anteriores à V1.2** continuam válidos sem prazo de validade, massadas (consideradas 1) nem previsão em kg. O lote 000001, que estava em aberto, passou às regras novas e exigirá quantidade em kg e prazo ao finalizar.
+20. **Identificação por massada** é só um auxílio físico: a rastreabilidade é do lote inteiro.
+21. **Configuração da impressora por aparelho:** fica no navegador. Limpar os dados do navegador apaga a configuração (basta refazer).

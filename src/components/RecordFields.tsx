@@ -14,7 +14,8 @@ function useSuggestions(field: 'manufacturer' | 'product', ingredientId: string,
   });
 }
 
-/** Campos de um registro de ingrediente (produto, fabricante, lote, datas, quantidade, unidade). */
+/** Campos de um registro de ingrediente (produto, fabricante, lote, datas, quantidade, unidade).
+ *  Embalagem (packaging): sem quantidade nem unidade, validade opcional e campo de observações. */
 export function RecordFields({
   idPrefix,
   ingredientId,
@@ -23,6 +24,7 @@ export function RecordFields({
   showErrorsFor,
   disabled,
   onChange,
+  packaging = false,
 }: {
   idPrefix: string;
   ingredientId: string;
@@ -31,6 +33,7 @@ export function RecordFields({
   showErrorsFor: (f: RecordField) => boolean;
   disabled?: boolean;
   onChange: (field: RecordField, value: string) => void;
+  packaging?: boolean;
 }) {
   const [wantMfr, setWantMfr] = useState(false);
   const [wantProd, setWantProd] = useState(false);
@@ -59,7 +62,7 @@ export function RecordFields({
             onFocus={() => setWantProd(true)}
             invalid={!!err('product_name')}
             disabled={disabled}
-            placeholder="Nome comercial da matéria-prima"
+            placeholder={packaging ? 'Ex.: saco plástico 5 kg' : 'Nome comercial da matéria-prima'}
           />
           {err('product_name') && <span className="field-error">{err('product_name')}</span>}
         </div>
@@ -78,7 +81,7 @@ export function RecordFields({
           {err('manufacturer_name') && <span className="field-error">{err('manufacturer_name')}</span>}
         </div>
         <div className="field">
-          {label('Lote do fabricante', 'manufacturer_lot', true)}
+          {label(packaging ? 'Lote da embalagem' : 'Lote do fabricante', 'manufacturer_lot', true)}
           <input
               id={id('manufacturer_lot')}
               className="input"
@@ -101,10 +104,26 @@ export function RecordFields({
           {err('manufacturing_date') && <span className="field-error">{err('manufacturing_date')}</span>}
         </div>
         <div className="field">
-          {label('Validade', 'expiration_date', true)}
+          {label(packaging ? 'Validade (se houver)' : 'Validade', 'expiration_date', !packaging)}
           <DateInput id={id('expiration_date')} value={draft.expiration_date} onChange={(v) => onChange('expiration_date', v)} invalid={!!err('expiration_date')} disabled={disabled} />
           {err('expiration_date') && <span className="field-error">{err('expiration_date')}</span>}
         </div>
+        {packaging ? (
+          <div className="field" style={{ gridColumn: 'span 2' }}>
+            {label('Observações', 'notes', false)}
+            <input
+              id={id('notes')}
+              className="input"
+              maxLength={500}
+              value={draft.notes ?? ''}
+              disabled={disabled}
+              aria-invalid={!!err('notes') || undefined}
+              onChange={(e) => onChange('notes', e.target.value)}
+            />
+            {err('notes') && <span className="field-error">{err('notes')}</span>}
+          </div>
+        ) : (
+        <>
         <div className="field">
           {label('Quantidade usada', 'quantity', true)}
           <input
@@ -128,6 +147,8 @@ export function RecordFields({
             ))}
           </select>
         </div>
+        </>
+        )}
       </div>
     </>
   );

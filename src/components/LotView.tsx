@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, Download, Eye, FileText, History, Pencil, Plus, Printer } from 'lucide-react';
-import { cancelLot, correctLot, correctRecord, getSpiritReceipt, lotHistory } from '../lib/api';
+import { Ban, Download, Eye, FileText, History, Package, Pencil, Plus, Printer, Tag } from 'lucide-react';
+import { cancelLot, correctLot, correctRecord, getSpiritReceipt, labelPrints, lotHistory } from '../lib/api';
 import { errorMessage } from '../lib/errors';
-import { formatDateBR, formatDateTimeBR, formatQuantity, formatTotals, parseQuantity, sumByUnit, UNITS } from '../lib/format';
+import { formatDateBR, formatDateTimeBR, formatQuantity, formatTotals, parseDateBR, parseQuantity, sumByUnit, UNITS } from '../lib/format';
+import { calcLot, expirationDate, indicators } from '../lib/lotCalc';
+import { LabelPrintDialog } from './LabelPrintDialog';
 import type { AuditLog, IngredientRecord, Lot, LotIngredient, SpiritReceipt } from '../lib/types';
 import { emptyDraft, validateDraft, type RecordDraft, type RecordField } from '../lib/validation';
 import { lotPdfAction, type PdfAction } from '../lib/pdf';
 import { useAuth } from '../auth/AuthProvider';
-import { Alert, Field, Modal, StatusBadge, useToast } from './ui';
+import { Alert, DateInput, Field, Modal, StatusBadge, useToast } from './ui';
 import { RecordFields } from './RecordFields';
 import { SpiritFields } from './SpiritFields';
 import { draftFromRecord } from '../lib/useLotDrafts';
@@ -22,6 +24,7 @@ const ACTION_LABEL: Record<string, string> = {
   CORRECAO: 'Correção administrativa',
   CORRECAO_INCLUSAO: 'Correção: registro incluído',
   REMOVIDO_EM_ABERTO: 'Registro removido (lote em aberto)',
+  MASSADAS_ALTERADAS: 'Quantidade de massadas alterada',
 };
 
 const FIELD_LABEL: Record<string, string> = {
@@ -36,6 +39,8 @@ const FIELD_LABEL: Record<string, string> = {
   produced_quantity: 'Quantidade produzida',
   produced_unit: 'Unidade produzida',
   notes: 'Observações',
+  batch_count: 'Massadas',
+  shelf_life_days: 'Prazo de validade (dias)',
   status: 'Status',
   supplier_name: 'Fornecedor',
   invoice_number: 'Nota fiscal',
@@ -91,16 +96,33 @@ function na(li: LotIngredient, field: 'manufacturer' | 'manufacturer_lot' | 'exp
   return li.tracking_requirements_snapshot?.exempt?.includes(field) ? <span className="muted"><em>Não aplicável</em></span> : '—';
 }
 
-/** Composição do lote: todos os ingredientes e registros. Usado também na consulta de rastreabilidade. */
+/** Composição do lote: ingredientes da massa e embalagens em seções separadas. Usado também na rastreabilidade. */
 export function LotComposition({ lot, onCorrect }: { lot: Lot; onCorrect?: (li: LotIngredient, r: IngredientRecord | null) => void }) {
   const lis = lot.rast_production_lot_ingredients ?? [];
   if (!lis.length) return <p className="muted">Receita ainda não escolhida.</p>;
+  const mass = lis.filter((li) => !li.is_packaging);
+  const packs = lis.filter((li) => li.is_packaging);
+  return (
+    <div className="stack-sm">
+      <CompositionTable lis={mass} packaging={false} onCorrect={onCorrect} />
+      {packs.length > 0 && (
+        <>
+          <h3 className="section-title"><Package size={15} /> Embalagens em contato com o alimento</h3>
+          <CompositionTable lis={packs} packaging onCorrect={onCorrect} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function CompositionTable({ lis, packaging, onCorrect }: { lis: LotIngredient[]; packaging: boolean; onCorrect?: (li: LotIngredient, r: IngredientRecord | null) => void }) {
   return (
     <div className="table-wrap">
       <table className="table table-cards">
         <thead>
           <tr>
-            <th>Ingrediente</th><th>Produto</th><th>Fabricante</th><th>Lote do fabricante</th><th>Fabricação</th><th>Validade</th><th className="num">Quantidade</th>
+            <th>{packaging ? 'Embalagem' : 'Ingrediente'}</th><th>Produto</th><th>Fabricante</th><th>{packaging ? 'Lote da embalagem' : 'Lote do fabricante'}</th><th>Fabricação</th><th>Validade</th>
+            <th className={packaging ? '' : 'num'}>{packaging ? 'Observações' : 'Quantidade'}</th>
             {onCorrect && <th></th>}
           </tr>
         </thead>
@@ -111,16 +133,16 @@ export function LotComposition({ lot, onCorrect }: { lot: Lot; onCorrect?: (li: 
             if (!rows.length)
               return (
                 <tr key={li.id}>
-                  <td data-label="Ingrediente"><strong>{li.ingredient_name_snapshot}</strong></td>
+                  <td data-label={packaging ? 'Embalagem' : 'Ingrediente'}><strong>{li.ingredient_name_snapshot}</strong></td>
                   <td data-label="Registro" colSpan={6} className="muted">{li.required ? 'Sem registro' : 'Não utilizado (opcional)'}</td>
                   {onCorrect && <td className="actions"><button className="btn btn-ghost" onClick={() => onCorrect(li, null)}><Plus size={16} /> Incluir</button></td>}
                 </tr>
               );
             return rows.map((r, i) => (
               <tr key={r.id}>
-                <td data-label="Ingrediente">
+                <td data-label={packaging ? 'Embalagem' : 'Ingrediente'}>
                   {i === 0 ? <strong>{li.ingredient_name_snapshot}</strong> : <span className="muted small">↳</span>}
-                  {i === 0 && rows.length > 1 && <div className="muted small">Total: {total}</div>}
+                  {i === 0 && rows.length > 1 && !packaging && <div className="muted small">Total: {total}</div>}
                 </td>
                 <td data-label="Produto">
                   {r.product_name}
@@ -131,10 +153,16 @@ export function LotComposition({ lot, onCorrect }: { lot: Lot; onCorrect?: (li: 
                   )}
                 </td>
                 <td data-label="Fabricante">{na(li, 'manufacturer', r.manufacturer_name, r)}</td>
-                <td data-label="Lote do fabricante">{na(li, 'manufacturer_lot', r.manufacturer_lot, r)}</td>
+                <td data-label={packaging ? 'Lote da embalagem' : 'Lote do fabricante'}>{na(li, 'manufacturer_lot', r.manufacturer_lot, r)}</td>
                 <td data-label="Fabricação">{formatDateBR(r.manufacturing_date) || (r.spirit_receipt_id ? <span className="muted"><em>Não informada</em></span> : '—')}</td>
-                <td data-label="Validade">{r.expiration_date ? formatDateBR(r.expiration_date) : na(li, 'expiration_date', null, r)}</td>
-                <td data-label="Quantidade" className="num nowrap">{formatQuantity(r.quantity)} {r.unit}</td>
+                <td data-label="Validade">
+                  {r.expiration_date ? formatDateBR(r.expiration_date) : packaging ? <span className="muted"><em>Não informada</em></span> : na(li, 'expiration_date', null, r)}
+                </td>
+                {packaging ? (
+                  <td data-label="Observações">{r.notes ?? '—'}</td>
+                ) : (
+                  <td data-label="Quantidade" className="num nowrap">{r.quantity === null ? '—' : `${formatQuantity(r.quantity)} ${r.unit}`}</td>
+                )}
                 {onCorrect && (
                   <td className="actions nowrap">
                     <button className="btn btn-ghost" onClick={() => onCorrect(li, r)} aria-label={`Corrigir registro de ${li.ingredient_name_snapshot}`}><Pencil size={16} /> Corrigir</button>
@@ -146,6 +174,43 @@ export function LotComposition({ lot, onCorrect }: { lot: Lot; onCorrect?: (li: 
           })}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+const kgText = (v: string | number | null | undefined) => (v === null || v === undefined || v === '' ? '—' : `${formatQuantity(v)} kg`);
+
+/** Resumo de produção e validade (lotes da V1.2). Indicadores só quando os dados são válidos. */
+export function ProductionSummary({ lot }: { lot: Lot }) {
+  const batches = lot.batch_count ?? 1;
+  const finalized = lot.status === 'CONCLUIDO';
+  const calc = calcLot((lot.rast_production_lot_ingredients ?? []).map((li) => ({ ...li, name: li.ingredient_name_snapshot })), batches, lot.yield_kg_per_batch_snapshot);
+  const planned = finalized ? lot.planned_production_kg ?? null : calc.plannedProductionKg;
+  const theoretical = finalized ? (lot.theoretical_weight_complete ? lot.theoretical_weight_kg ?? null : null) : calc.theoreticalWeightKg;
+  const complete = finalized ? !!lot.theoretical_weight_complete : calc.complete;
+  const produced = finalized && lot.produced_unit === 'kg' ? lot.produced_quantity : null;
+  const ind = indicators(produced, planned, batches);
+  const items: [string, string][] = [
+    ['Massadas', String(batches)],
+    ['Produção prevista', planned !== null ? kgText(planned) : 'Rendimento não cadastrado'],
+    ['Peso teórico da formulação', complete ? kgText(theoretical) : 'Incompleto'],
+    ['Quantidade fabricada', produced ? kgText(produced) : '—'],
+    ['Fabricação', formatDateBR(lot.manufacturing_date) || '—'],
+    ['Prazo de validade', lot.shelf_life_days ? `${lot.shelf_life_days} dias` : '—'],
+    ['Validade', formatDateBR(lot.expiration_date) || '—'],
+  ];
+  if (ind.yieldPerBatchKg) items.push(['Rendimento por massada', kgText(ind.yieldPerBatchKg)]);
+  if (ind.differenceKg) items.push(['Diferença (realizado − previsto)', `${Number(ind.differenceKg) > 0 ? '+' : ''}${kgText(ind.differenceKg)}`]);
+  if (ind.percentOfPlanned) items.push(['Realizado / previsto', `${formatQuantity(ind.percentOfPlanned)}%`]);
+  return (
+    <div className="stack-sm">
+      <div className="calc-grid">
+        {items.map(([k, v]) => (
+          <div key={k} className="calc-item"><span className="k">{k}</span><span className="v">{v}</span></div>
+        ))}
+      </div>
+      {lot.shelf_life_reason && <span className="small">Prazo diferente do padrão — justificativa: {lot.shelf_life_reason}</span>}
+      <span className="small muted">Diferenças entre previsto e realizado são informativas e não representam perda. O lote reúne {batches} massada(s): a rastreabilidade é do lote inteiro.</span>
     </div>
   );
 }
@@ -174,6 +239,7 @@ export function PdfButtons({ lot, history }: { lot: Lot; history: AuditLog[] }) 
 
 function CorrectRecordDialog({ lot, li, record, onClose, onDone }: { lot: Lot; li: LotIngredient; record: IngredientRecord | null; onClose: () => void; onDone: () => void }) {
   const isSpirit = li.ingredient_kind === 'AGUARDENTE';
+  const isPack = !!li.is_packaging;
   const [draft, setDraft] = useState<RecordDraft>(
     record ? draftFromRecord(record) : emptyDraft(isSpirit ? '' : li.ingredient_name_snapshot, li.unit),
   );
@@ -188,7 +254,7 @@ function CorrectRecordDialog({ lot, li, record, onClose, onDone }: { lot: Lot; l
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { errors, payload } = validateDraft(draft, li.ingredient_kind, lot.production_date);
+  const { errors, payload } = validateDraft(draft, li.ingredient_kind, lot.production_date, isPack);
 
   const submit = async () => {
     setTouched(Object.keys(draft) as RecordField[]);
@@ -237,6 +303,7 @@ function CorrectRecordDialog({ lot, li, record, onClose, onDone }: { lot: Lot; l
           draft={draft}
           errors={errors}
           showErrorsFor={(f) => touched.includes(f)}
+          packaging={isPack}
           onChange={(f, v) => {
             setDraft((d) => ({ ...d, [f]: v }));
             setTouched((t) => (t.includes(f) ? t : [...t, f]));
@@ -252,21 +319,38 @@ function CorrectRecordDialog({ lot, li, record, onClose, onDone }: { lot: Lot; l
 }
 
 function CorrectLotDialog({ lot, onClose, onDone }: { lot: Lot; onClose: () => void; onDone: () => void }) {
+  const v2 = (lot.rules_version ?? 1) >= 2;
   const [qty, setQty] = useState(lot.produced_quantity ? formatQuantity(lot.produced_quantity).replace(/\./g, '') : '');
   const [unit, setUnit] = useState(lot.produced_unit ?? '');
+  const [batches, setBatches] = useState(String(lot.batch_count ?? 1));
+  const [days, setDays] = useState(lot.shelf_life_days ? String(lot.shelf_life_days) : '');
+  const [mfg, setMfg] = useState(formatDateBR(lot.manufacturing_date ?? lot.production_date));
   const [notes, setNotes] = useState(lot.notes ?? '');
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const mfgISO = parseDateBR(mfg);
+  const exp = v2 && mfgISO && /^\d+$/.test(days) ? expirationDate(mfgISO, Number(days)) : null;
   const submit = async () => {
     setError(null);
     const q = qty.trim() ? parseQuantity(qty) : null;
     if (qty.trim() && (!q || Number(q) <= 0)) return setError('Quantidade inválida.');
-    if (!!q !== !!unit) return setError('Informe quantidade e unidade juntas, ou deixe as duas em branco.');
+    if (v2) {
+      if (!q) return setError('Informe a quantidade fabricada em kg.');
+      if (!/^\d+$/.test(days) || Number(days) < 1 || Number(days) > 3650) return setError('Informe o prazo de validade (1 a 3650 dias).');
+      if (!mfgISO) return setError('Data de fabricação inválida.');
+      if (!/^\d+$/.test(batches) || Number(batches) < 1 || Number(batches) > 999) return setError('Massadas: número inteiro de 1 a 999.');
+    } else if (!!q !== !!unit) return setError('Informe quantidade e unidade juntas, ou deixe as duas em branco.');
     if (reason.trim().length < 10) return setError('Descreva o motivo (mínimo de 10 caracteres).');
     setBusy(true);
     try {
-      await correctLot(lot.id, q, unit || null, notes.trim() || null, reason.trim());
+      await correctLot(
+        lot.id,
+        v2
+          ? { produced_quantity: q, produced_unit: 'kg', notes: notes.trim() || null, batch_count: Number(batches), shelf_life_days: days, manufacturing_date: mfgISO }
+          : { produced_quantity: q, produced_unit: unit || null, notes: notes.trim() || null },
+        reason.trim(),
+      );
       onDone();
     } catch (e) {
       setError(errorMessage(e));
@@ -275,12 +359,23 @@ function CorrectLotDialog({ lot, onClose, onDone }: { lot: Lot; onClose: () => v
   };
   return (
     <Modal title="Corrigir informações do lote" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancelar</button><button className="btn btn-primary" onClick={submit} disabled={busy}>Salvar correção</button></>}>
-      <div className="grid grid-2">
-        <Field label="Quantidade produzida" htmlFor="cq"><input id="cq" className="input" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value.replace(/[^\d.,]/g, ''))} /></Field>
-        <Field label="Unidade" htmlFor="cu">
-          <select id="cu" className="select" value={unit} onChange={(e) => setUnit(e.target.value)}><option value="">—</option>{UNITS.map((u) => <option key={u}>{u}</option>)}</select>
-        </Field>
-      </div>
+      {v2 ? (
+        <div className="grid grid-2">
+          <Field label="Quantidade fabricada (kg)" htmlFor="cq"><input id="cq" className="input" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value.replace(/[^\d.,]/g, ''))} /></Field>
+          <Field label="Massadas" htmlFor="cb"><input id="cb" className="input" inputMode="numeric" value={batches} onChange={(e) => setBatches(e.target.value.replace(/\D/g, '').slice(0, 3))} /></Field>
+          <Field label="Data de fabricação" htmlFor="cm"><DateInput id="cm" value={mfg} onChange={setMfg} /></Field>
+          <Field label="Prazo de validade (dias)" htmlFor="cd" hint={exp ? `Nova validade: ${formatDateBR(exp)}` : undefined}>
+            <input id="cd" className="input" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value.replace(/\D/g, '').slice(0, 4))} />
+          </Field>
+        </div>
+      ) : (
+        <div className="grid grid-2">
+          <Field label="Quantidade produzida" htmlFor="cq"><input id="cq" className="input" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value.replace(/[^\d.,]/g, ''))} /></Field>
+          <Field label="Unidade" htmlFor="cu">
+            <select id="cu" className="select" value={unit} onChange={(e) => setUnit(e.target.value)}><option value="">—</option>{UNITS.map((u) => <option key={u}>{u}</option>)}</select>
+          </Field>
+        </div>
+      )}
       <Field label="Observações" htmlFor="cn"><textarea id="cn" className="textarea" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} /></Field>
       <Field label="Justificativa da correção" required htmlFor="cr"><textarea id="cr" className="textarea" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} /></Field>
       {error && <Alert kind="error">{error}</Alert>}
@@ -321,6 +416,9 @@ export function LotView({ lot, reload }: { lot: Lot; reload: () => void }) {
   const [correcting, setCorrecting] = useState<{ li: LotIngredient; r: IngredientRecord | null } | null>(null);
   const [correctingLot, setCorrectingLot] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const prints = useQuery({ queryKey: ['label-prints', lot.id], queryFn: () => labelPrints(lot.id), enabled: !!lot.recipe_id });
+  const v2 = (lot.rules_version ?? 1) >= 2;
   const corrections = (hist.data ?? []).filter((h) => h.action.startsWith('CORRECAO'));
 
   const after = (msg: string) => {
@@ -362,9 +460,20 @@ export function LotView({ lot, reload }: { lot: Lot; reload: () => void }) {
         <div className="grid grid-4">
           <div><div className="muted small">Finalizado em</div><div>{lot.finalized_at ? formatDateTimeBR(lot.finalized_at) : '—'}</div></div>
           <div><div className="muted small">Finalizado por</div><div>{lot.finalized_by_name ?? '—'}</div></div>
-          <div><div className="muted small">Quantidade produzida</div><div>{lot.produced_quantity ? `${formatQuantity(lot.produced_quantity)} ${lot.produced_unit}` : '—'}</div></div>
+          {!v2 && <div><div className="muted small">Quantidade produzida</div><div>{lot.produced_quantity ? `${formatQuantity(lot.produced_quantity)} ${lot.produced_unit}` : '—'}</div></div>}
           <div><div className="muted small">Observações</div><div>{lot.notes ?? '—'}</div></div>
         </div>
+        {v2 && <ProductionSummary lot={lot} />}
+        {lot.status !== 'CANCELADO' && lot.recipe_id && (
+          <div className="row no-print">
+            <button className="btn" onClick={() => setPrinting(true)}><Tag size={18} /> {(prints.data?.length ?? 0) > 0 ? 'Reimprimir etiqueta de massa em processo' : 'Imprimir etiqueta de massa em processo'}</button>
+            {(prints.data?.length ?? 0) > 0 && (
+              <span className="small muted">
+                {prints.data!.length} solicitação(ões) de impressão · última em {formatDateTimeBR(prints.data![prints.data!.length - 1].requested_at)} ({prints.data![prints.data!.length - 1].requested_by_name})
+              </span>
+            )}
+          </div>
+        )}
         {isAdmin && lot.status !== 'CANCELADO' && (
           <div className="row no-print">
             {lot.status === 'CONCLUIDO' && (
@@ -391,6 +500,7 @@ export function LotView({ lot, reload }: { lot: Lot; reload: () => void }) {
         <CorrectRecordDialog lot={lot} li={correcting.li} record={correcting.r} onClose={() => setCorrecting(null)} onDone={() => { setCorrecting(null); after('Correção registrada.'); }} />
       )}
       {correctingLot && <CorrectLotDialog lot={lot} onClose={() => setCorrectingLot(false)} onDone={() => { setCorrectingLot(false); after('Correção registrada.'); }} />}
+      {printing && <LabelPrintDialog lot={lot} onClose={() => setPrinting(false)} />}
       {cancelling && <CancelDialog lot={lot} onClose={() => setCancelling(false)} onDone={() => { setCancelling(false); after(`Lote ${lot.lot_number} cancelado.`); }} />}
     </div>
   );

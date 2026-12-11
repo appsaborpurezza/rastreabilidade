@@ -75,15 +75,16 @@ function ByLot() {
   );
 }
 
-const MATERIAL_EMPTY = { ingredient: '', product: '', manufacturer: '', manufacturerLot: '', spiritLot: '', supplier: '', invoice: '', from: '', to: '' };
+const MATERIAL_EMPTY = { recipe: '', itemType: '' as '' | 'INGREDIENTE' | 'EMBALAGEM', ingredient: '', product: '', manufacturer: '', manufacturerLot: '', spiritLot: '', supplier: '', invoice: '', from: '', to: '' };
 
 function traceCsv(rows: TraceRow[]) {
   return toCsv(
-    ['Lote produzido', 'Data de produção', 'Status', 'Receita', 'Responsável', 'Ingrediente', 'Produto', 'Fabricante', 'Lote do fabricante',
-      'Fabricação', 'Validade', 'Quantidade', 'Unidade', 'Lote interno aguardente', 'Fornecedor', 'Nota fiscal', 'Tonel'],
-    rows.map((r) => [r.lot_number, formatDateBR(r.production_date), STATUS_LABEL[r.status], r.recipe_name ?? '', r.created_by_name, r.ingredient_name, r.product_name,
+    ['Lote produzido', 'Data de produção', 'Status', 'Receita', 'Responsável', 'Massadas', 'Tipo', 'Ingrediente / embalagem', 'Produto', 'Fabricante', 'Lote do fabricante',
+      'Fabricação', 'Validade', 'Quantidade', 'Unidade', 'Observação', 'Lote interno aguardente', 'Fornecedor', 'Nota fiscal', 'Tonel'],
+    rows.map((r) => [r.lot_number, formatDateBR(r.production_date), STATUS_LABEL[r.status], r.recipe_name ?? '', r.created_by_name, String(r.batch_count ?? 1),
+      r.is_packaging ? 'Embalagem' : 'Ingrediente', r.ingredient_name, r.product_name,
       r.manufacturer_name ?? 'Não informado', r.manufacturer_lot ?? 'Não informado', formatDateBR(r.manufacturing_date), formatDateBR(r.expiration_date),
-      formatQuantity(r.quantity), r.unit, r.internal_lot ?? '', r.supplier_name ?? '', r.invoice_number ?? '', r.barrel_id ?? '']),
+      r.quantity == null ? '' : formatQuantity(r.quantity), r.unit ?? '', r.record_notes ?? '', r.internal_lot ?? '', r.supplier_name ?? '', r.invoice_number ?? '', r.barrel_id ?? '']),
   );
 }
 
@@ -148,21 +149,21 @@ export function TraceResults({ filters, emptyText }: { filters: TraceFilters; em
               <Link className="lot-no" to={`/lotes/${head.lot_id}`} style={{ fontSize: '1.15rem' }}>Lote {head.lot_number}</Link>
               <StatusBadge status={head.status} />
             </div>
-            <span className="muted small">{formatDateBR(head.production_date)} · {head.recipe_name ?? '—'} · {head.created_by_name}</span>
+            <span className="muted small">{formatDateBR(head.production_date)} · {head.recipe_name ?? '—'} · {head.batch_count ?? 1} massada(s) · {head.created_by_name}</span>
           </div>
           <div className="table-wrap">
             <table className="table table-cards">
-              <thead><tr><th>Ingrediente</th><th>Produto</th><th>Fabricante</th><th>Lote do fabricante</th><th>Lote interno / fornecedor / NF</th><th>Validade</th><th className="num">Quantidade</th></tr></thead>
+              <thead><tr><th>Ingrediente / embalagem</th><th>Produto</th><th>Fabricante</th><th>Lote do fabricante</th><th>Lote interno / fornecedor / NF</th><th>Validade</th><th className="num">Quantidade</th></tr></thead>
               <tbody>
                 {rs.map((r, i) => (
                   <tr key={i}>
-                    <td data-label="Ingrediente">{r.ingredient_name}</td>
+                    <td data-label="Ingrediente">{r.ingredient_name}{r.is_packaging && <> <span className="badge pack-badge">Embalagem</span></>}</td>
                     <td data-label="Produto">{r.product_name}</td>
                     <td data-label="Fabricante">{r.manufacturer_name ?? <em className="muted">Não informado</em>}</td>
                     <td data-label="Lote do fabricante"><strong>{r.manufacturer_lot ?? <em className="muted">Não informado</em>}</strong></td>
                     <td data-label="Lote interno / fornecedor / NF">{r.internal_lot ? <><strong>{r.internal_lot}</strong> · {r.supplier_name} · NF {r.invoice_number}</> : '—'}</td>
                     <td data-label="Validade">{formatDateBR(r.expiration_date) || (r.internal_lot ? 'Não informada' : '—')}</td>
-                    <td data-label="Quantidade" className="num nowrap">{formatQuantity(r.quantity)} {r.unit}</td>
+                    <td data-label="Quantidade" className="num nowrap">{r.quantity == null ? '—' : `${formatQuantity(r.quantity)} ${r.unit ?? ''}`}</td>
                   </tr>
                 ))}
               </tbody>
@@ -187,7 +188,7 @@ function ByMaterial() {
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (![form.ingredient, form.product, form.manufacturer, form.manufacturerLot, form.spiritLot, form.supplier, form.invoice].some((v) => v.trim())) {
+    if (![form.recipe, form.itemType, form.ingredient, form.product, form.manufacturer, form.manufacturerLot, form.spiritLot, form.supplier, form.invoice].some((v) => v.trim())) {
       setFormError('Preencha pelo menos um campo além do período.');
       return;
     }
@@ -198,6 +199,8 @@ function ByMaterial() {
       return;
     }
     setFilters({
+      recipe: form.recipe.trim(),
+      itemType: form.itemType,
       ingredient: form.ingredient.trim(),
       product: form.product.trim(),
       manufacturer: form.manufacturer.trim(),
@@ -215,12 +218,20 @@ function ByMaterial() {
   return (
     <div className="stack">
       <form className="card stack" onSubmit={submit}>
-        <p className="muted small">Encontre todos os lotes da Sabor Purezza que usaram uma matéria-prima. A pesquisa ignora acentos e maiúsculas. Combine fabricante e lote do fabricante para diferenciar lotes com o mesmo número.</p>
+        <p className="muted small">Encontre todos os lotes da Sabor Purezza que usaram uma matéria-prima ou embalagem. A pesquisa ignora acentos e maiúsculas. Combine fabricante e lote do fabricante para diferenciar lotes com o mesmo número.</p>
         <div className="grid grid-4">
-          <Field label="Ingrediente" htmlFor="m-ing"><input id="m-ing" className="input" value={form.ingredient} onChange={(e) => set('ingredient')(e.target.value)} placeholder="Ex.: farinha" /></Field>
+          <Field label="Receita" htmlFor="m-rec"><input id="m-rec" className="input" value={form.recipe} onChange={(e) => set('recipe')(e.target.value)} /></Field>
+          <Field label="Tipo de item" htmlFor="m-type">
+            <select id="m-type" className="input" value={form.itemType} onChange={(e) => set('itemType')(e.target.value)}>
+              <option value="">Ingredientes e embalagens</option>
+              <option value="INGREDIENTE">Somente ingredientes</option>
+              <option value="EMBALAGEM">Somente embalagens</option>
+            </select>
+          </Field>
+          <Field label="Ingrediente ou embalagem" htmlFor="m-ing"><input id="m-ing" className="input" value={form.ingredient} onChange={(e) => set('ingredient')(e.target.value)} placeholder="Ex.: farinha" /></Field>
           <Field label="Produto" htmlFor="m-prod"><input id="m-prod" className="input" value={form.product} onChange={(e) => set('product')(e.target.value)} /></Field>
           <Field label="Fabricante" htmlFor="m-mfr"><input id="m-mfr" className="input" value={form.manufacturer} onChange={(e) => set('manufacturer')(e.target.value)} /></Field>
-          <Field label="Lote do fabricante" htmlFor="m-lot"><input id="m-lot" className="input" value={form.manufacturerLot} onChange={(e) => set('manufacturerLot')(e.target.value)} /></Field>
+          <Field label="Lote do fabricante / da embalagem" htmlFor="m-lot"><input id="m-lot" className="input" value={form.manufacturerLot} onChange={(e) => set('manufacturerLot')(e.target.value)} /></Field>
           <Field label="Lote interno da aguardente" htmlFor="m-ag"><input id="m-ag" className="input" value={form.spiritLot} onChange={(e) => set('spiritLot')(e.target.value)} placeholder="Ex.: AG-000001" /></Field>
           <Field label="Fornecedor" htmlFor="m-sup"><input id="m-sup" className="input" value={form.supplier} onChange={(e) => set('supplier')(e.target.value)} /></Field>
           <Field label="Nota fiscal" htmlFor="m-nf"><input id="m-nf" className="input" value={form.invoice} onChange={(e) => set('invoice')(e.target.value)} /></Field>
@@ -245,7 +256,7 @@ export default function TracePage() {
       <div className="page-head"><h1>Rastreabilidade</h1></div>
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'lot'} onClick={() => setTab('lot')}>Por lote produzido</button>
-        <button role="tab" aria-selected={tab === 'material'} onClick={() => setTab('material')}>Por matéria-prima, aguardente, fornecedor ou NF</button>
+        <button role="tab" aria-selected={tab === 'material'} onClick={() => setTab('material')}>Por matéria-prima, embalagem, aguardente, fornecedor ou NF</button>
       </div>
       {tab === 'lot' ? <ByLot /> : <ByMaterial />}
     </div>

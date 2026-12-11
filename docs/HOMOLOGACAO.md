@@ -53,12 +53,49 @@ Executados em 11/12/2026 no mesmo banco, simulando usuários autenticados pelo t
 | B14 | Sem escrita direta; inativo e anônimo bloqueados |
 | B15 | Dados do ERP intactos |
 
+## 1c. Testes do banco da V1.2 (`supabase/tests/rast_v12_tests.sql`)
+Executados em 11/12/2026 no banco `vooyoomskkaivlluioeq` após a migration `rast_006`, simulando Administrador e dois líderes autenticados, dentro de transação desfeita ao final. Resultado: **43 verificações aprovadas**, mensagem `RAST_V12_OK`. As suítes anteriores foram reexecutadas após a migration: V1.0 **34 aprovadas** (`RAST_TESTES_OK`) e V1.1 **15 aprovadas** (`RAST_V11_OK`). Nada ficou gravado: 10 ingredientes, 1 receita, 1 lote, 0 registros, 0 etiquetas.
+
+Mapeamento dos 40 testes obrigatórios da especificação:
+
+| Nº | Teste | Onde |
+|---|---|---|
+| 1 | Ingrediente convencional exige fabricante, lote e validade | Banco T01; tela (fluxo completo) |
+| 2–5 | Cadastro de embalagem, sem quantidade/unidade, dispensa automática só da validade, justificativa padrão | Banco T02–T05, B01; tela "cadastro de embalagem" |
+| 6–7 | Fabricante e lote da embalagem obrigatórios | Banco T06, T07 |
+| 8–9 | Várias embalagens e vários lotes da mesma embalagem, sem quantidade falsa | Banco T08, T09; tela V1.2 |
+| 10 | Embalagens fora do peso teórico | Banco T10; unitário `lotCalc` |
+| 11–13 | Lote com 1 e com 5 massadas; previsto = referência × massadas | Banco T11–T13; tela V1.2 (500 kg) |
+| 14–15 | Alterar massadas recalcula, audita, avisa etiqueta impressa e mantém registros | Banco T14, T15 |
+| 16–19 | Conversões g, L com densidade, sem densidade não converte, peso incompleto sinalizado | Banco T16–T19, B05; unitário `lotCalc`; tela V1.2 (519 kg) |
+| 20 | Produção prevista = rendimento × massadas | Banco T20; tela V1.2 (550 kg) |
+| 21–23 | Quantidade produzida obrigatória, rendimento por massada, validade = fabricação + prazo | Banco T21–T23; tela V1.2 (108 kg; 10/01/2027) |
+| 24–26 | Virada de mês, de ano e ano bissexto | Banco T24–T26; unitário `lotCalc` |
+| 27–31 | Etiqueta antes da finalização, conteúdo, várias etiquetas com limite, reimpressão registrada, por massada | Banco T27, T29–T31, B07; tela V1.2 (prévia "MASSADA: 01/05", PDF, registro) |
+| 32 | Configuração da impressora por aparelho | Tela "configuração da impressora" |
+| 33 | PDF do lote com cabeçalho, ingredientes, embalagens e resumo da produção | Tela V1.2 (download `RASTREABILIDADE_LOTE_…pdf`) |
+| 34 | Pesquisa por lote de embalagem, receita e tipo de item | Banco T34; tela V1.2 |
+| 35 | Paginação completa da pesquisa | Banco T34 (total e paginação), V1.1 B12 |
+| 36 | Lotes antigos compatíveis | Banco T36 |
+| 37 | Lote concluído bloqueado | Banco T37 |
+| 38 | Concorrência (versão e massadas divergentes) | Banco T38 |
+| 39 | Permissões | Banco T39 |
+| 40 | Responsivo (computador, tablet, celular) | Todos os testes de tela nos 3 tamanhos |
+
+Também aprovados: B02 (rendimento não presumido), B03 (classificação travada depois do uso), B04 (cópias históricas no lote), B06 (correção administrativa recalcula validade com histórico), B08 (ERP intocado).
+
 ## 2. Testes unitários (Vitest)
+**V1.2: 44 testes aprovados.** Novos (16): previsto × massadas, conversões g/L/mL/un para kg, nunca 1 L = 1 kg, peso incompleto com soma parcial, embalagens fora do peso, produção prevista, validade em virada de mês, ano e bissexto, indicadores de rendimento.
+
 **V1.1: 28 testes aprovados.** Novos: aguardente exige lote interno; ingrediente comum sem dispensa; duplicidade pelo lote interno; validação do recebimento (obrigatórios, justificativa, datas, litros); etiqueta do tonel com "Não informado"; ficha PDF com lote interno, tonel e NF; chave do rascunho ligada a usuário e lote.
 
 V1.0: 18 testes aprovados: datas e máscara, horário de Brasília, números com vírgula, soma sem erro de arredondamento (17), validações (18 a 21), duplicidade, validade próxima, CSV, PDF de uma página com nome `RASTREABILIDADE_LOTE_000125.pdf` (34) e PDF de várias páginas com cabeçalho repetido (35).
 
 ## 3. Testes de tela (Playwright)
+**V1.2: 48 testes aprovados (16 cenários × 3 tamanhos de tela).** Novos: massadas (1 → 5, previsto 500 kg, peso teórico 519 kg com densidade, produção prevista 550 kg, auditoria), embalagem sem quantidade, etiqueta (sugestão de 5, modo por massada, prévia, PDF `ETIQUETA_MASSA_…pdf`, registro do pedido), finalização com kg e prazo confirmado (validade calculada, rendimento por massada), PDF do lote, pesquisa pelo lote da embalagem, cadastro de embalagem e configuração da impressora. O fluxo completo da V1.0 foi ajustado à finalização em kg com prazo. Correção feita durante os testes: o botão de etiqueta alargava a tela do celular; agora quebra a linha.
+
+Capturas novas em `docs/capturas/`: `massadas-*`, `embalagem-*`, `etiqueta-*`, `finalizar-v12-*`, `lote-concluido-v12-*`, `pesquisa-embalagem-*`, `cadastro-embalagem-*`, `impressao-config-*`.
+
 **V1.1: 39 testes aprovados (13 cenários × 3 tamanhos de tela).** Novos ou alterados:
 - fluxo completo com aguardente: só o recebimento liberado aparece, escolha do lote interno, dados carregados, pesquisa por lote interno e por NF;
 - recebimento de aguardente pelo líder (pendente), justificativa exigida sem datas, duplo clique gera um só AG, etiqueta `ETIQUETA_AG-000001.pdf`, liberação pelo Administrador e histórico;

@@ -19,6 +19,7 @@ const RecipesPage = lazy(() => import('./pages/Recipes'));
 const RecipeFormPage = lazy(() => import('./pages/RecipeForm'));
 const UsersPage = lazy(() => import('./pages/Users'));
 const SettingsPage = lazy(() => import('./pages/Settings'));
+const LabelSettingsPage = lazy(() => import('./pages/LabelSettings'));
 const ManualPage = lazy(() => import('./pages/Manual'));
 const SpiritsPage = lazy(() => import('./pages/Spirits'));
 const SpiritFormPage = lazy(() => import('./pages/Spirits').then((m) => ({ default: m.SpiritFormPage })));
@@ -92,6 +93,7 @@ export function App() {
           <Route path="/receitas/:id" element={<AdminOnly><RecipeFormPage /></AdminOnly>} />
           <Route path="/usuarios" element={<AdminOnly><UsersPage /></AdminOnly>} />
           <Route path="/configuracoes" element={<AdminOnly><SettingsPage /></AdminOnly>} />
+          <Route path="/impressao-etiquetas" element={<LabelSettingsPage />} />
           <Route path="/minha-senha" element={<ChangePasswordPage mode="voluntary" />} />
           <Route path="/manual" element={<ManualPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

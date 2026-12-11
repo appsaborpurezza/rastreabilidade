@@ -5,6 +5,8 @@ import type {
   AuditLog,
   Ingredient,
   IngredientRecord,
+  LabelPrint,
+  LotCalcResult,
   Lot,
   LotStatus,
   Profile,
@@ -53,16 +55,20 @@ export async function fetchDashboard(): Promise<Dashboard> {
 }
 
 // ---------------- Ingredientes ----------------
-const ING_COLS = 'id, code, name, default_unit, tracking_requirements, kind, notes, active, created_at, created_by';
+const ING_COLS =
+  'id, code, name, default_unit, tracking_requirements, kind, is_packaging, density_kg_per_l, unit_weight_kg, notes, active, created_at, created_by';
 export async function listIngredients(): Promise<Ingredient[]> {
   return run(supabase.from('rast_ingredients').select(ING_COLS).order('name'));
 }
 export interface IngredientInput {
   code: string | null;
   name: string;
-  default_unit: string;
+  default_unit: string | null;
   tracking_requirements?: TrackingRequirements;
   kind: Ingredient['kind'];
+  is_packaging: boolean;
+  density_kg_per_l: string | null;
+  unit_weight_kg: string | null;
   notes: string | null;
   active: boolean;
 }
@@ -87,7 +93,7 @@ export async function catalogUsage(): Promise<CatalogUsage> {
 
 // ---------------- Receitas ----------------
 const RECIPE_COLS =
-  'id, code, name, description, notes, active, created_at, updated_at, rast_recipe_ingredients(id, ingredient_id, reference_quantity, unit, required, display_order)';
+  'id, code, name, description, notes, active, yield_kg_per_batch, shelf_life_days, created_at, updated_at, rast_recipe_ingredients(id, ingredient_id, reference_quantity, unit, required, display_order)';
 export async function listRecipes(): Promise<Recipe[]> {
   return run(supabase.from('rast_recipes').select(RECIPE_COLS).order('name'));
 }
@@ -100,17 +106,25 @@ export interface RecipeInput {
   description: string;
   notes: string;
   active: boolean;
+  /** kg por massada; vazio = não informado (nunca presumido). */
+  yield_kg_per_batch: string;
+  /** dias; vazio = não informado. */
+  shelf_life_days: string;
   lines: Pick<RecipeLine, 'ingredient_id' | 'reference_quantity' | 'unit' | 'required'>[];
 }
 export async function saveRecipe(id: string | null, r: RecipeInput): Promise<Recipe> {
   return run(
-    supabase.rpc('rast_save_recipe', {
+    supabase.rpc('rast_save_recipe_v2', {
       p_id: id,
-      p_code: r.code,
-      p_name: r.name,
-      p_description: r.description,
-      p_notes: r.notes,
-      p_active: r.active,
+      p_recipe: {
+        code: r.code,
+        name: r.name,
+        description: r.description,
+        notes: r.notes,
+        active: r.active,
+        yield_kg_per_batch: r.yield_kg_per_batch.trim() || null,
+        shelf_life_days: r.shelf_life_days.trim() || null,
+      },
       p_lines: r.lines,
     }),
   );
@@ -154,8 +168,8 @@ export async function updateSettings(prefix: string, next: number, padding: numb
 
 // ---------------- Lotes ----------------
 const LOT_COLS =
-  'id, lot_number, numeric_sequence, recipe_id, recipe_name_snapshot, recipe_code_snapshot, status, production_date, created_at, created_by, created_by_name, finalized_at, finalized_by_name, produced_quantity, produced_unit, notes, version, correction_count, cancelled_at, cancelled_by_name, cancellation_reason';
-const LOT_DETAIL = `${LOT_COLS}, rast_production_lot_ingredients(id, production_lot_id, ingredient_id, ingredient_name_snapshot, ingredient_code_snapshot, reference_quantity, unit, required, tracking_requirements_snapshot, ingredient_kind, display_order, rast_ingredient_records(id, production_lot_ingredient_id, product_name, manufacturer_name, manufacturer_lot, manufacturing_date, expiration_date, quantity, unit, spirit_receipt_id, internal_lot_snapshot, supplier_name_snapshot, invoice_number_snapshot, barrel_id_snapshot, version, created_at, created_by, updated_at))`;
+  'id, lot_number, numeric_sequence, recipe_id, recipe_name_snapshot, recipe_code_snapshot, status, production_date, created_at, created_by, created_by_name, finalized_at, finalized_by_name, produced_quantity, produced_unit, notes, version, correction_count, cancelled_at, cancelled_by_name, cancellation_reason, rules_version, batch_count, yield_kg_per_batch_snapshot, shelf_life_days_default_snapshot, shelf_life_days, shelf_life_reason, manufacturing_date, expiration_date, planned_production_kg, theoretical_weight_kg, theoretical_weight_complete';
+const LOT_DETAIL = `${LOT_COLS}, rast_production_lot_ingredients(id, production_lot_id, ingredient_id, ingredient_name_snapshot, ingredient_code_snapshot, reference_quantity, unit, required, tracking_requirements_snapshot, ingredient_kind, is_packaging, density_kg_per_l_snapshot, unit_weight_kg_snapshot, display_order, rast_ingredient_records(id, production_lot_ingredient_id, product_name, manufacturer_name, manufacturer_lot, manufacturing_date, expiration_date, quantity, unit, notes, spirit_receipt_id, internal_lot_snapshot, supplier_name_snapshot, invoice_number_snapshot, barrel_id_snapshot, version, created_at, created_by, updated_at))`;
 
 export async function createLot(requestId: string): Promise<{ id: string; lot_number: string; reused: boolean }> {
   return run(supabase.rpc('rast_create_lot', { p_request_id: requestId }));
@@ -186,6 +200,10 @@ function sortLot(lot: Lot): Lot {
   return lot;
 }
 
+/** Versão e massadas atuais do lote (consulta leve, antes de alterar as massadas). */
+export async function getLotHead(id: string): Promise<{ version: number; batch_count: number; status: LotStatus }> {
+  return run(supabase.from('rast_production_lots').select('version, batch_count, status').eq('id', id).single());
+}
 export async function setLotRecipe(lotId: string, recipeId: string) {
   return run(supabase.rpc('rast_set_lot_recipe', { p_lot_id: lotId, p_recipe_id: recipeId }));
 }
@@ -202,15 +220,40 @@ export async function saveRecord(recordId: string, lotIngredientId: string, expe
 export async function deleteRecord(recordId: string) {
   return run(supabase.rpc('rast_delete_record', { p_record_id: recordId }));
 }
-export async function finalizeLot(lotId: string, version: number, producedQty: string | null, producedUnit: string | null, notes: string | null) {
+export interface FinalizeInput {
+  produced_quantity_kg: string;
+  shelf_life_days: string;
+  manufacturing_date: string;
+  batch_count: number;
+  shelf_life_reason: string | null;
+  notes: string | null;
+}
+/** Finalização V1.2: o servidor revalida tudo e calcula a validade (fabricação + prazo). */
+export async function finalizeLot(lotId: string, version: number, data: FinalizeInput): Promise<{ id: string; status: string; already: boolean; expiration_date?: string }> {
+  return run(supabase.rpc('rast_finalize_lot_v2', { p_lot_id: lotId, p_expected_version: version, p_data: data }));
+}
+export async function setBatchCount(lotId: string, version: number, count: number): Promise<{ id: string; version: number; batch_count: number; unchanged: boolean; labels_printed: boolean }> {
+  return run(supabase.rpc('rast_set_batch_count', { p_lot_id: lotId, p_expected_version: version, p_batch_count: count }));
+}
+export async function lotCalc(lotId: string): Promise<LotCalcResult> {
+  return run(supabase.rpc('rast_lot_calc', { p_lot_id: lotId }));
+}
+export async function logLabelPrint(
+  lotId: string,
+  copies: number,
+  mode: LabelPrint['mode'],
+  batches: number[] | null,
+  method: LabelPrint['method'],
+): Promise<LabelPrint> {
+  return run(supabase.rpc('rast_log_label_print', { p_lot_id: lotId, p_copies: copies, p_mode: mode, p_batches: batches, p_method: method }));
+}
+export async function labelPrints(lotId: string): Promise<LabelPrint[]> {
   return run(
-    supabase.rpc('rast_finalize_lot', {
-      p_lot_id: lotId,
-      p_expected_version: version,
-      p_produced_quantity: producedQty,
-      p_produced_unit: producedUnit,
-      p_notes: notes,
-    }),
+    supabase
+      .from('rast_label_prints')
+      .select('id, production_lot_id, lot_number_snapshot, copies, mode, batch_numbers, method, status, requested_at, requested_by_name')
+      .eq('production_lot_id', lotId)
+      .order('requested_at'),
   );
 }
 export async function cancelLot(lotId: string, reason: string) {
@@ -221,10 +264,16 @@ export async function correctRecord(recordId: string | null, lotIngredientId: st
     supabase.rpc('rast_correct_record', { p_record_id: recordId, p_lot_ingredient_id: lotIngredientId, p_data: data, p_reason: reason }),
   );
 }
-export async function correctLot(lotId: string, qty: string | null, unit: string | null, notes: string | null, reason: string) {
-  return run(
-    supabase.rpc('rast_correct_lot', { p_lot_id: lotId, p_produced_quantity: qty, p_produced_unit: unit, p_notes: notes, p_reason: reason }),
-  );
+export interface CorrectLotInput {
+  produced_quantity: string | null;
+  produced_unit: string | null;
+  notes: string | null;
+  batch_count?: number;
+  shelf_life_days?: string | null;
+  manufacturing_date?: string | null;
+}
+export async function correctLot(lotId: string, data: CorrectLotInput, reason: string) {
+  return run(supabase.rpc('rast_correct_lot_v2', { p_lot_id: lotId, p_data: data, p_reason: reason }));
 }
 export async function lotHistory(lotId: string): Promise<AuditLog[]> {
   return run(
@@ -246,9 +295,11 @@ export interface LotFilters {
 }
 export type LotListRow = Pick<
   Lot,
-  'id' | 'lot_number' | 'recipe_name_snapshot' | 'production_date' | 'created_at' | 'created_by_name' | 'produced_quantity' | 'produced_unit' | 'status' | 'correction_count' | 'finalized_at'
+  | 'id' | 'lot_number' | 'recipe_name_snapshot' | 'production_date' | 'created_at' | 'created_by_name' | 'produced_quantity' | 'produced_unit'
+  | 'status' | 'correction_count' | 'finalized_at' | 'batch_count' | 'expiration_date' | 'planned_production_kg'
 >;
-const LIST_COLS = 'id, lot_number, recipe_name_snapshot, production_date, created_at, created_by_name, produced_quantity, produced_unit, status, correction_count, finalized_at';
+const LIST_COLS =
+  'id, lot_number, recipe_name_snapshot, production_date, created_at, created_by_name, produced_quantity, produced_unit, status, correction_count, finalized_at, batch_count, expiration_date, planned_production_kg';
 
 function applyLotFilters<Q extends { ilike: Function; eq: Function; gte: Function; lte: Function }>(q: Q, f: LotFilters): Q {
   let r: any = q;
@@ -296,8 +347,9 @@ export interface ReuseRecord {
   manufacturer_lot: string | null;
   manufacturing_date: string | null;
   expiration_date: string | null;
-  unit: string;
-  previous_quantity: string | number;
+  unit: string | null;
+  previous_quantity: string | number | null;
+  notes?: string | null;
   spirit_receipt_id: string | null;
   internal_lot: string | null;
   supplier_name: string | null;
@@ -308,7 +360,7 @@ export interface ReuseRecord {
 }
 export interface LastLotSources {
   source: { id: string; lot_number: string; production_date: string; finalized_at: string } | null;
-  items: { lot_ingredient_id: string; ingredient_id: string; ingredient_name: string; ingredient_kind: string; records: ReuseRecord[] }[];
+  items: { lot_ingredient_id: string; ingredient_id: string; ingredient_name: string; ingredient_kind: string; is_packaging?: boolean; records: ReuseRecord[] }[];
 }
 export async function lastLotSources(lotId: string): Promise<LastLotSources> {
   return run(supabase.rpc('rast_last_lot_sources', { p_lot_id: lotId }));
@@ -330,6 +382,9 @@ export interface TraceFilters {
   spiritReceiptId?: string;
   dateFrom?: string;
   dateTo?: string;
+  recipe?: string;
+  /** '' = todos; 'INGREDIENTE' ou 'EMBALAGEM'. */
+  itemType?: '' | 'INGREDIENTE' | 'EMBALAGEM';
 }
 export interface TracePage {
   rows: TraceRow[];
@@ -339,7 +394,7 @@ export interface TracePage {
 export const TRACE_PAGE = 200;
 export async function traceSearch(f: TraceFilters, limit = TRACE_PAGE, offset = 0): Promise<TracePage> {
   const rows = await run<TraceRow[]>(
-    supabase.rpc('rast_trace_search', {
+    supabase.rpc('rast_trace_search2', {
       p_ingredient: f.ingredient || null,
       p_product: f.product || null,
       p_manufacturer: f.manufacturer || null,
@@ -350,6 +405,8 @@ export async function traceSearch(f: TraceFilters, limit = TRACE_PAGE, offset = 
       p_spirit_receipt_id: f.spiritReceiptId || null,
       p_date_from: f.dateFrom || null,
       p_date_to: f.dateTo || null,
+      p_recipe: f.recipe || null,
+      p_item_type: f.itemType || null,
       p_limit: limit,
       p_offset: offset,
     }),

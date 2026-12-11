@@ -95,8 +95,8 @@ test('fluxo completo: duplo clique, receita, dois fabricantes, aguardente, soma,
   await expect(page.locator('.action-bar').getByText('Salvo')).toBeVisible({ timeout: 10000 });
   expect(s.records.map((r) => r.manufacturer_lot).sort()).toEqual(['00FT002', 'FT001']);
   // 17 — soma correta
-  await expect(farinha.getByText('Total registrado: 100,5 kg')).toBeVisible();
-  await expect(farinha.getByText(/diferente da quantidade de referência/)).toBeVisible();
+  await expect(farinha.getByText(/Registrado: 100,5 kg/).first()).toBeVisible();
+  await expect(farinha.getByText(/diferente do previsto/)).toBeVisible();
 
   // 20 — vencido é bloqueado já na tela
   const sal = page.getByRole('region', { name: 'Sal (teste)' });
@@ -112,7 +112,7 @@ test('fluxo completo: duplo clique, receita, dois fabricantes, aguardente, soma,
   // 23 — retomada após fechar a tela
   await page.reload();
   await expect(page.locator('.lot-big')).toHaveText('000125');
-  await expect(page.getByRole('region', { name: 'Farinha de trigo (teste)' }).getByText('Total registrado: 100,5 kg')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Farinha de trigo (teste)' }).getByText(/Registrado: 100,5 kg/).first()).toBeVisible();
 
   // Aguardente: só aparecem recebimentos LIBERADOS; o líder escolhe o lote interno e informa a quantidade
   const agua = page.getByRole('region', { name: 'Aguardente (teste)' });
@@ -130,8 +130,10 @@ test('fluxo completo: duplo clique, receita, dois fabricantes, aguardente, soma,
   // 26 — finalização correta
   await page.getByRole('button', { name: 'Finalizar lote' }).click();
   await expect(page.getByRole('dialog', { name: 'Conferir e finalizar lote' })).toBeVisible();
-  await page.getByLabel('Quantidade produzida').fill('1500');
-  await page.getByLabel('Unidade').last().selectOption('un');
+  // V1.2: quantidade fabricada em kg e prazo de validade são obrigatórios
+  await expect(page.getByRole('button', { name: 'Confirmar e finalizar' })).toBeDisabled();
+  await page.getByLabel(/Quantidade total fabricada \(kg\)/).fill('1500');
+  await page.getByLabel(/Prazo de validade \(dias\)/).fill('30');
   await shot(page, `finalizar-${test.info().project.name}`);
   await page.getByRole('button', { name: 'Confirmar e finalizar' }).click();
   await expect(page.getByText('Concluído').first()).toBeVisible();
@@ -249,7 +251,7 @@ test('V1.1 aguardente: líder registra pendente, admin libera, etiqueta e duplo 
   await expect(page.getByText('Recebimento liberado')).toBeVisible();
   await shot(page, `aguardente-detalhe-${test.info().project.name}`);
   await page.goto('./#/aguardente');
-  await expect(page.getByText('AG-000001')).toBeVisible();
+  await expect(page.getByText('AG-000001').first()).toBeVisible();
   await shot(page, `aguardente-lista-${test.info().project.name}`);
 });
 
@@ -349,4 +351,128 @@ test('V1.1 exclusão segura de ingrediente: bloqueia o usado e exclui o nunca us
   await page.getByRole('dialog').getByRole('button', { name: 'Excluir' }).click();
   await expect.poll(() => s.ingredients.some((i) => i.name.startsWith('Fermento'))).toBe(false);
   expect(s.ingredients.some((i) => i.name === 'Sal (teste)')).toBe(true);
+});
+
+
+const datePlus = (days: number) => {
+  const d = new Date(Date.now() + days * 86400000);
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+};
+
+test('V1.2 massadas, embalagem sem quantidade, etiqueta e validade calculada', async ({ page }) => {
+  const ag = seedSpirit(s);
+  await login(page);
+  await page.getByRole('link', { name: 'Iniciar novo lote' }).click();
+  await page.getByRole('button', { name: 'Iniciar novo lote' }).click();
+  await page.getByRole('button', { name: /Massa embalada/ }).click();
+  await page.getByRole('button', { name: /Confirmar receita/ }).click();
+  await expect(page.getByRole('heading', { name: 'Ingredientes da massa' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Embalagens em contato com o alimento/ })).toBeVisible();
+
+  // massadas: 1 por padrão; 5 multiplica o previsto (100 kg → 500 kg) e a produção prevista (110 → 550 kg)
+  const panel = page.getByRole('region', { name: 'Massadas' });
+  await expect(panel.getByLabel('Quantidade de massadas')).toHaveValue('1');
+  await expect(page.getByRole('region', { name: 'Farinha de trigo (teste)' }).getByText(/Previsto: 100 kg/)).toBeVisible();
+  await panel.getByLabel('Quantidade de massadas').fill('5');
+  await panel.getByRole('button', { name: 'Aplicar' }).click();
+  await expect(page.getByRole('region', { name: 'Farinha de trigo (teste)' }).getByText(/Previsto: 500 kg \(100 kg × 5 massadas\)/)).toBeVisible();
+  await expect(panel.getByText('550 kg')).toBeVisible();
+  expect(s.lots[0].batch_count).toBe(5);
+  expect(s.audit.some((a) => a.action === 'MASSADAS_ALTERADAS')).toBe(true);
+  // aguardente com densidade 0,95: 4 L × 5 = 20 L = 19 kg; 500 + 19 = 519 kg de peso teórico
+  await expect(panel.getByText('519 kg')).toBeVisible();
+  await shot(page, `massadas-${test.info().project.name}`);
+
+  // embalagem: sem quantidade e sem unidade, validade opcional
+  const saco = page.getByRole('region', { name: 'Saco plástico (teste)' });
+  await expect(saco.getByText('Embalagem', { exact: true })).toBeVisible();
+  await expect(saco.getByLabel('Quantidade usada')).toHaveCount(0);
+  const rec = saco.locator('.record').first();
+  await rec.getByLabel(/^Produto/).fill('Saco 5 kg');
+  await rec.getByLabel(/^Fabricante/).fill('Plásticos Teste');
+  await rec.getByLabel(/^Lote da embalagem/).fill('EMB-77');
+  await expect(page.locator('.action-bar').getByText('Salvo')).toBeVisible({ timeout: 10000 });
+  const packRec = s.records.find((r) => r.manufacturer_lot === 'EMB-77')!;
+  expect(packRec.quantity ?? null).toBeNull();
+  expect(packRec.unit ?? null).toBeNull();
+
+  const farinha = page.getByRole('region', { name: 'Farinha de trigo (teste)' }).locator('.record').first();
+  await farinha.getByLabel(/^Fabricante/).fill('Moinho V12');
+  await farinha.getByLabel('Lote do fabricante').fill('F-12');
+  await farinha.getByLabel('Validade').fill(datePlus(200));
+  await farinha.getByLabel('Quantidade usada').fill('500');
+  const agua = page.getByRole('region', { name: 'Aguardente (teste)' });
+  await agua.getByRole('option', { name: new RegExp(ag.internal_lot) }).click();
+  await agua.locator('.record').first().getByLabel('Quantidade usada').fill('20');
+  await expect(page.locator('.action-bar').getByText('Salvo')).toBeVisible({ timeout: 10000 });
+  await shot(page, `embalagem-${test.info().project.name}`);
+
+  // etiqueta: 5 por padrão (uma por massada), modo por massada e reimpressão registrada
+  await panel.getByRole('button', { name: 'Imprimir etiqueta de massa em processo' }).click();
+  const dlg = page.getByRole('dialog', { name: 'Imprimir etiqueta de massa em processo' });
+  await expect(dlg.getByLabel('Quantidade de etiquetas')).toHaveValue('5');
+  await expect(dlg.getByLabel(/Prévia da etiqueta: .*MASSA EM PROCESSO.*/)).toBeVisible();
+  await dlg.getByText(/Uma por massada/).click();
+  await expect(dlg.getByLabel(/Prévia da etiqueta: .*MASSADA: 01\/05/)).toBeVisible();
+  await shot(page, `etiqueta-${test.info().project.name}`);
+  const [dl] = await Promise.all([page.waitForEvent('download'), dlg.getByRole('button', { name: 'Baixar PDF' }).click()]);
+  expect(dl.suggestedFilename()).toBe(`ETIQUETA_MASSA_${s.lots[0].lot_number}.pdf`);
+  expect(s.labelPrints).toHaveLength(1);
+  expect(s.labelPrints[0]).toMatchObject({ copies: 5, mode: 'POR_MASSADA', batch_numbers: [1, 2, 3, 4, 5] });
+  await dlg.getByRole('button', { name: 'Cancelar' }).click();
+
+  // finalização: produzido em kg + prazo padrão da receita (30) confirmado; validade = fabricação + 30
+  await page.getByRole('button', { name: 'Finalizar lote' }).click();
+  const fin = page.getByRole('dialog', { name: 'Conferir e finalizar lote' });
+  await fin.getByLabel(/Quantidade total fabricada \(kg\)/).fill('540');
+  await expect(fin.getByLabel(/Prazo de validade \(dias\)/)).toHaveValue('30');
+  await expect(fin.getByRole('button', { name: 'Confirmar e finalizar' })).toBeDisabled();
+  await fin.getByText(/Confirmo o prazo de validade de 30 dias/).click();
+  await expect(fin.getByText(datePlus(30))).toBeVisible();
+  await expect(fin.getByText('108 kg')).toBeVisible(); // rendimento por massada
+  await shot(page, `finalizar-v12-${test.info().project.name}`);
+  await fin.getByRole('button', { name: 'Confirmar e finalizar' }).click();
+  await expect(page.getByText('Concluído').first()).toBeVisible();
+  expect(s.lots[0]).toMatchObject({ status: 'CONCLUIDO', produced_unit: 'kg', shelf_life_days: 30 });
+  await shot(page, `lote-concluido-v12-${test.info().project.name}`);
+  const [pdf] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Baixar PDF' }).click()]);
+  expect(pdf.suggestedFilename()).toBe(`RASTREABILIDADE_LOTE_${s.lots[0].lot_number}.pdf`);
+
+  // pesquisa pelo lote da embalagem
+  await page.goto('./#/rastreabilidade');
+  await page.getByRole('tab', { name: /matéria-prima/ }).click();
+  await page.getByLabel('Tipo de item').selectOption('EMBALAGEM');
+  await page.getByLabel(/Lote do fabricante \/ da embalagem/).fill('emb-77');
+  await page.getByRole('button', { name: 'Pesquisar lotes afetados' }).click();
+  await expect(page.getByText('1 lote(s) produzido(s)')).toBeVisible();
+  await expect(page.getByRole('link', { name: `Lote ${s.lots[0].lot_number}` })).toBeVisible();
+  await shot(page, `pesquisa-embalagem-${test.info().project.name}`);
+});
+
+test('V1.2 cadastro de embalagem dispensa validade e unidade', async ({ page }) => {
+  await login(page, 'admin@teste.local');
+  await page.goto('./#/ingredientes');
+  await page.getByRole('button', { name: 'Novo cadastro' }).click();
+  await page.getByLabel(/Nome do ingrediente/).fill('Bandeja (teste)');
+  await page.getByText('Embalagem em contato com o alimento').click();
+  await expect(page.getByText(/Regras automáticas de embalagem/)).toBeVisible();
+  await expect(page.getByLabel(/Unidade padrão/)).toHaveCount(0);
+  await shot(page, `cadastro-embalagem-${test.info().project.name}`);
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect.poll(() => s.ingredients.find((i) => i.name === 'Bandeja (teste)')?.is_packaging).toBe(true);
+  const ing = s.ingredients.find((i) => i.name === 'Bandeja (teste)')!;
+  expect(ing.default_unit).toBeNull();
+  expect(ing.tracking_requirements.exempt).toContain('expiration_date');
+});
+
+test('V1.2 configuração da impressora de etiquetas por aparelho', async ({ page }) => {
+  await login(page);
+  await expect(page.getByRole('heading', { name: 'Olá, Líder' })).toBeVisible();
+  await page.goto('./#/impressao-etiquetas');
+  await expect(page.locator('h1', { hasText: 'Impressão de etiquetas' })).toBeVisible();
+  await page.getByLabel(/Deslocamento horizontal/).fill('1,5');
+  await page.getByRole('button', { name: 'Salvar neste computador' }).click();
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('sp-rast-etiqueta-config') ?? '{}'));
+  expect(saved.offsetXmm).toBe(1.5);
+  await shot(page, `impressao-config-${test.info().project.name}`);
 });

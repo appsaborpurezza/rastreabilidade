@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   PlusCircle,
+  Printer,
   ScrollText,
   Search,
   Settings,
@@ -31,9 +32,10 @@ export function Layout({ children }: { children: ReactNode }) {
     { to: '/lotes', label: 'Lotes registrados', icon: ClipboardList, end: false },
     { to: '/rastreabilidade', label: 'Rastreabilidade', icon: Search, end: false },
     { to: '/aguardente', label: 'Aguardente', icon: Wine, end: false },
+    { to: '/impressao-etiquetas', label: 'Impressão de etiquetas', icon: Printer, end: false },
     ...(isAdmin
       ? [
-          { to: '/ingredientes', label: 'Ingredientes', icon: Wheat, end: false },
+          { to: '/ingredientes', label: 'Ingredientes e embalagens', icon: Wheat, end: false },
           { to: '/receitas', label: 'Receitas', icon: FlaskConical, end: false },
           { to: '/usuarios', label: 'Usuários', icon: Users, end: false },
           { to: '/configuracoes', label: 'Configurações', icon: Settings, end: false },

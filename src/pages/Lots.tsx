@@ -52,9 +52,10 @@ export default function LotsPage() {
     try {
       const rows = await listLotsForExport(filters);
       const csv = toCsv(
-        ['Lote', 'Receita', 'Data de produção', 'Início', 'Responsável', 'Quantidade produzida', 'Unidade', 'Status', 'Finalizado em', 'Correções'],
-        rows.map((r) => [r.lot_number, r.recipe_name_snapshot ?? '', formatDateBR(r.production_date), formatDateTimeBR(r.created_at), r.created_by_name,
-          r.produced_quantity ? formatQuantity(r.produced_quantity) : '', r.produced_unit ?? '', STATUS_LABEL[r.status], formatDateTimeBR(r.finalized_at), r.correction_count]),
+        ['Lote', 'Receita', 'Data de produção', 'Início', 'Responsável', 'Massadas', 'Produção prevista (kg)', 'Quantidade produzida', 'Unidade', 'Validade', 'Status', 'Finalizado em', 'Correções'],
+        rows.map((r) => [r.lot_number, r.recipe_name_snapshot ?? '', formatDateBR(r.production_date), formatDateTimeBR(r.created_at), r.created_by_name, r.batch_count ?? 1,
+          r.planned_production_kg ? formatQuantity(r.planned_production_kg) : '',
+          r.produced_quantity ? formatQuantity(r.produced_quantity) : '', r.produced_unit ?? '', formatDateBR(r.expiration_date), STATUS_LABEL[r.status], formatDateTimeBR(r.finalized_at), r.correction_count]),
       );
       downloadText(csv, `LOTES_${today}.csv`);
     } catch (e) {
@@ -123,7 +124,7 @@ export default function LotsPage() {
       <div className="table-wrap" aria-busy={q.isFetching}>
         <table className="table table-cards">
           <thead>
-            <tr><th>Lote</th><th>Receita</th><th>Data da produção</th><th>Responsável</th><th className="num">Qtd. produzida</th><th>Status</th><th></th></tr>
+            <tr><th>Lote</th><th>Receita</th><th>Data da produção</th><th>Responsável</th><th className="num">Massadas</th><th className="num">Qtd. produzida</th><th>Validade</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             {q.data?.rows.map((r) => (
@@ -132,7 +133,9 @@ export default function LotsPage() {
                 <td data-label="Receita">{r.recipe_name_snapshot ?? <span className="muted">a escolher</span>}</td>
                 <td data-label="Data">{formatDateTimeBR(r.created_at)}</td>
                 <td data-label="Responsável">{r.created_by_name}</td>
+                <td data-label="Massadas" className="num">{r.batch_count ?? 1}</td>
                 <td data-label="Qtd. produzida" className="num">{r.produced_quantity ? `${formatQuantity(r.produced_quantity)} ${r.produced_unit}` : '—'}</td>
+                <td data-label="Validade">{formatDateBR(r.expiration_date) || '—'}</td>
                 <td data-label="Status">
                   <StatusBadge status={r.status} />
                   {r.correction_count > 0 && <span className="badge badge-warn" style={{ marginLeft: 4 }}>Corrigido</span>}

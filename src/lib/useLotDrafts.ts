@@ -41,9 +41,10 @@ export function draftFromRecord(r: IngredientRecord): RecordDraft {
     manufacturer_lot: r.manufacturer_lot ?? '',
     manufacturing_date: formatDateBR(r.manufacturing_date),
     expiration_date: formatDateBR(r.expiration_date),
-    quantity: formatQuantity(r.quantity).replace(/\./g, ''),
-    unit: r.unit,
+    quantity: r.quantity === null ? '' : formatQuantity(r.quantity).replace(/\./g, ''),
+    unit: r.unit ?? '',
     spirit_receipt_id: r.spirit_receipt_id ?? '',
+    notes: r.notes ?? '',
   };
 }
 
@@ -127,8 +128,8 @@ export function useLotDrafts(lot: Lot, userId: string, onConflict: () => void) {
           restored++;
         }
       } else if (s.version === 0) {
-        const kind = liById.get(s.liId)?.ingredient_kind;
-        const { errors, payload } = validateDraft(draft, kind, lot.production_date);
+        const sli = liById.get(s.liId);
+        const { errors, payload } = validateDraft(draft, sli?.ingredient_kind, lot.production_date, !!sli?.is_packaging);
         server.push({
           id: s.id, liId: s.liId, draft, version: 0, status: payload ? 'dirty' : 'invalid', errors,
           touched: Object.keys(draft) as RecordField[], rev: 0, createdAt: s.createdAt, reusedFrom: s.reusedFrom,
@@ -171,6 +172,7 @@ export function useLotDrafts(lot: Lot, userId: string, onConflict: () => void) {
   }, []);
 
   const kindOf = useCallback((liId: string) => liById.get(liId)?.ingredient_kind, [liById]);
+  const packOf = useCallback((liId: string) => !!liById.get(liId)?.is_packaging, [liById]);
 
   const saveNowRef = useRef<(id: string) => Promise<void>>(async () => {});
   const saveNow = useCallback(
@@ -183,7 +185,7 @@ export function useLotDrafts(lot: Lot, userId: string, onConflict: () => void) {
         timers.current.set(id, setTimeout(() => saveNowRef.current(id), 400));
         return;
       }
-      const { errors, payload } = validateDraft(entry.draft, kindOf(entry.liId), lot.production_date);
+      const { errors, payload } = validateDraft(entry.draft, kindOf(entry.liId), lot.production_date, packOf(entry.liId));
       if (!payload) {
         patch(id, (e) => ({ ...e, status: 'invalid', errors }));
         return;
@@ -213,7 +215,7 @@ export function useLotDrafts(lot: Lot, userId: string, onConflict: () => void) {
         inFlight.current.delete(id);
       }
     },
-    [kindOf, lot.production_date, onConflict, patch],
+    [kindOf, packOf, lot.production_date, onConflict, patch],
   );
   saveNowRef.current = saveNow;
 
@@ -230,7 +232,7 @@ export function useLotDrafts(lot: Lot, userId: string, onConflict: () => void) {
         list.map((e) => {
           if (e.id !== id) return e;
           const draft = { ...e.draft, [field]: value };
-          const { errors } = validateDraft(draft, kindOf(e.liId), lot.production_date);
+          const { errors } = validateDraft(draft, kindOf(e.liId), lot.production_date, packOf(e.liId));
           return {
             ...e,
             draft,
@@ -243,7 +245,7 @@ export function useLotDrafts(lot: Lot, userId: string, onConflict: () => void) {
       );
       schedule(id);
     },
-    [kindOf, lot.production_date, schedule],
+    [kindOf, packOf, lot.production_date, schedule],
   );
 
   const add = useCallback((li: LotIngredient) => {
@@ -286,17 +288,21 @@ export function useLotDrafts(lot: Lot, userId: string, onConflict: () => void) {
           out = out.filter((e) => !(e.liId === src.liId && e.status === 'new'));
           for (const d of src.drafts) {
             const draft: RecordDraft = { ...emptyDraft('', li.unit), ...d, quantity: '' };
-            const { errors } = validateDraft(draft, li.ingredient_kind, lot.production_date);
+            const { errors, payload } = validateDraft(draft, li.ingredient_kind, lot.production_date, !!li.is_packaging);
+            // Ingredientes exigem nova quantidade; embalagens (sem quantidade) são salvas se estiverem válidas.
+            const packReady = !!li.is_packaging && !!payload;
             out.push({
-              id: crypto.randomUUID(), liId: li.id, draft, version: 0, status: 'invalid', errors,
-              touched: ['quantity'], rev: 0, createdAt: Date.now() + n++, reusedFrom: sourceLotNumber,
+              id: crypto.randomUUID(), liId: li.id, draft, version: 0, status: packReady ? 'dirty' : 'invalid', errors,
+              touched: li.is_packaging ? (Object.keys(draft) as RecordField[]) : ['quantity'], rev: 0, createdAt: Date.now() + n++, reusedFrom: sourceLotNumber,
             });
           }
         }
         return out;
       });
+      // Embalagens reaproveitadas e válidas seguem para o servidor como qualquer alteração.
+      setTimeout(() => entriesRef.current.filter((e) => e.status === 'dirty').forEach((e) => schedule(e.id, 0)), 50);
     },
-    [liById, lot.production_date],
+    [liById, lot.production_date, schedule],
   );
 
   const retryAll = useCallback(() => {
