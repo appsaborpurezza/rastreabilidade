@@ -45,4 +45,6 @@
 - Índices em número do lote, status, data, receita, responsável, ingrediente, fabricante e lote do fabricante (normalizados).
 - Salvamento automático com espera de 1,2 s, enviando apenas o registro alterado, com controle de versão.
 
+**Medido na V1.1 (11/12/2026, banco de homologação com poucos dados, usuário Administrador simulado, primeira chamada):** pesquisa de rastreabilidade 32,6 ms; pesquisa de recebimentos 16,1 ms; dados do último lote 3,6 ms; uso dos cadastros 4,4 ms; sugestões 0,8 ms. Pacote principal 584 KB sem compressão; telas de aguardente e PDF da etiqueta carregados sob demanda.
+
 **Não medido ainda:** tempo de carregamento real no celular da fábrica e na rede de lá. Recomenda-se medir após a publicação, no aparelho que será usado.
